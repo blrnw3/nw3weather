@@ -8,9 +8,10 @@ Turn per-frame probabilities into per-minute sunshine for one local day.
 Pipeline (PLAN 3.1/3.2), identical to the research evaluation (eval/sunday.py, rule R3):
   1. grid: every UTC minute overlapping [sunrise, sunset]; weight w = overlap fraction (so a cloudless day sums to
      exactly the astronomical daylight length, rwcwx.astronomy convention: sun centre at -0.833 deg).
-  2. gates: missing (no frame within +-5 min), stale (frame identical to the previous one), ir (night/IR mode,
-     Smean < 0.03 while el > 3), glitch (encoder smear over the foreground: pink_bot > 0.05, or a smear episode,
-     see mark_glitch_episodes).
+  2. gates: missing (no frame within +-5 min), stale (frame identical to the previous one), ir (night/IR mode:
+     lower-half / foreground saturation < 0.03 while el > 3; whole-frame Smean is not used, because a grey
+     overcast sky fills most of this camera's view and can look monochrome even on a colour daytime frame),
+     glitch (encoder smear over the foreground: pink_bot > 0.05, or a smear episode, see mark_glitch_episodes).
      Gated minutes are unclassified (value NULL).
   3. main model state = p >= 0.5.
   4. low sun (el < 8 deg): carry the nearest confident main-model state (el >= 8, p < .25 or > .75) on the same side
@@ -57,11 +58,14 @@ MAX_GAP_MIN = 20
 
 
 class Frame(object):
-    __slots__ = ("t", "p", "ps", "smean", "stale", "glitch", "pink")
+    __slots__ = ("t", "p", "ps", "smean", "stale", "glitch", "pink", "s_fg")
 
-    def __init__(self, t, p, ps, smean, stale=False, glitch=False, pink=None):
+    def __init__(self, t, p, ps, smean, stale=False, glitch=False, pink=None, s_fg=None):
         self.t, self.p, self.ps, self.smean = t, p, ps, smean      # t: naive UTC; p: P(sunny); ps: P(clear sky)
         self.stale, self.glitch, self.pink = stale, glitch, pink
+        # s_fg: mean saturation of the lower half (vegetation/foreground). IR detection uses this so a grey
+        # overcast sky cannot mark a colour daytime frame as night/IR (2026-12-01: 427 min gated, live total withheld).
+        self.s_fg = smean if s_fg is None else s_fg
 
 
 class Minute(object):
@@ -182,7 +186,7 @@ def classify_day(frames: List[Frame], sunrise: datetime, sunset: datetime,
             m.flags.add("stale")
         elif f.glitch:
             m.flags.add("glitch")
-        elif f.smean < IR_SMEAN and m.el > IR_MIN_EL:
+        elif f.s_fg < IR_SMEAN and m.el > IR_MIN_EL:
             m.flags.add("ir")
     if not grid:
         return grid
