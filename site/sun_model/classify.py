@@ -101,12 +101,20 @@ def classify_frames(frames, cache, main, sky):
     return cache
 
 
+def fg_smean(c):
+    """Lower-half (rows 2-3 of the 4x4 S grid) saturation, for IR detection. Falls back to whole-frame Smean."""
+    g = c.get("g") or []
+    if len(g) >= 32:
+        return sum(g[24:32]) / 8.0
+    return c["smean"]
+
+
 def to_frames(cache, decision_t=DECISION_T):
     out = []
     for key, c in cache.items():
         t = datetime.strptime(key, "%Y%m%d%H%M")
         out.append(Frame(t, shift_p(c["p"], decision_t), c["ps"], c["smean"], stale=c.get("stale", False),
-                         glitch=c.get("pink", 0) > GLITCH_PINK, pink=c.get("pink")))
+                         glitch=c.get("pink", 0) > GLITCH_PINK, pink=c.get("pink"), s_fg=fg_smean(c)))
     return out
 
 
