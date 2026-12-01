@@ -905,7 +905,7 @@ function getDetailedData($varNum, $dataType = 'A', $debug = false) {
 			$tdat[$key][$i]['Madate'] = today($tempyr, $tdatMMondate[$tempyr], null, true);
 			if ($getExtra) {
 				$tdat[$key][$i]['Myanom'] = $tdat[$key][$i]['My'] - $tdatMondate[$dyear];
-				$tdat[$key][$i]['Mmranom'] = $tdat[$key][$i]['Mmr'] - $tdatav[$key][$dmonth];
+				$tdat[$key][$i]['Mmranom'] = $tdat[$key][$i]['Mmr'] - $tdatav[$key][$dmonth - 1];
 				$tdat[$key][$i]['Maanom'] = $tdat[$key][$i]['Ma'] - $tdatMondate[$tempyr];
 			}
 			//Year records
