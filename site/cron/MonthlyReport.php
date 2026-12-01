@@ -105,6 +105,7 @@ public static function generate($repMonth, $repYear) {
 	}
 	foreach ($req as $value) {
 		foreach ($reqT as $value2) {
+			if($value2 === 3 && $value !== 13) continue; // day counts only exist for rain
 			$manualRaw[$value][$mmsm[$value2]] = $MDAT[$value][$repYear][$repMonth][$value2];
 		}
 	}
