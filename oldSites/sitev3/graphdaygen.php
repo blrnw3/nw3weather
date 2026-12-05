@@ -38,7 +38,7 @@ if($argc > 5) { //main-page mini-graphs
 	$dimy = 160;
 	$stt = 12;
 }
-if($argc > 0 && date('Hi') == '0000') {
+if($argc > 0 && date('Hi') == '0000' && !isset($_GET['date'])) {
 	//show the correct footer string for saved daily graphs
 	$_GET['date'] = date('Ymd', time() - 60);
 }
