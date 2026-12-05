@@ -53,6 +53,12 @@ if(date('i') % 30 == 2) {
 	legacy_webcam_composite((date('H') + 1) * 2, LEGACY_GENERATED_ROOT . 'todaywebcam.jpg');
 }
 
+// Retry a missed midnight archive on 0001-0005, before the 0005 five-minutely
+// rebuild overwrites the stitch with a last-24h graph that includes today.
+if($tstamp >= '0001' && $tstamp <= '0005') {
+	legacy_archive_yest_stitched_graphs();
+}
+
 if($fiveMinutely) {
 	$graphs = array(
 		array('graphday.php', '1.png', ''),
@@ -67,6 +73,13 @@ if($fiveMinutely) {
 			. escapeshellarg(LEGACY_GENERATED_ROOT . $graph[1]) . $graph[2]);
 	}
 	legacy_graph_stitch();
+
+	// At 0000, graphdaygen sets $_GET['date'] to yesterday, so this stitch is
+	// yesterday's final dated daily graph. Archive it before cron_tags, which
+	// may exit non-zero and used to skip the copy.
+	if($tstamp == '0000') {
+		legacy_archive_yest_stitched_graphs();
+	}
 
 	if(date('i') != 0) {
 		$vars = array('temp', 'rain', 'hum', 'dew', 'wind', 'baro', 'wdir', 'gust');
@@ -100,12 +113,6 @@ if($tstamp == '1656') {
 	exec($legacyExecPath . escapeshellarg($legacyScriptRoot . 'windrose.php') . ' now '
 		. escapeshellarg(LEGACY_GENERATED_ROOT . 'rose_all.png'));
 }
-if($tstamp == '0000') {
-	$targetStart = ROOT . date('Y', time() - 60) . '/stitchedmaingraph_';
-	$targetEnd = date('Ymd', time() - 60) . '.png';
-	@copy(LEGACY_GENERATED_ROOT . 'stitchedmaingraph.png', $targetStart . $targetEnd);
-	@copy(LEGACY_GENERATED_ROOT . 'stitchedmaingraph_small.png', $targetStart . 'small_' . $targetEnd);
-}
 
 nw3_atomic_write(
 	ROOT . 'Logs/cron_legacy_success.txt',
@@ -113,6 +120,57 @@ nw3_atomic_write(
 );
 flock($lock, LOCK_UN);
 fclose($lock);
+
+
+function legacy_yest_stitched_archive_pairs() {
+	$yest = strtotime('yesterday');
+	$targetStart = ROOT . date('Y', $yest) . '/stitchedmaingraph_';
+	$targetEnd = date('Ymd', $yest) . '.png';
+	return array(
+		array(LEGACY_GENERATED_ROOT . 'stitchedmaingraph.png', $targetStart . $targetEnd),
+		array(LEGACY_GENERATED_ROOT . 'stitchedmaingraph_small.png', $targetStart . 'small_' . $targetEnd),
+	);
+}
+
+/**
+ * Copy the current stitch into yesterday's dated archive if those files are missing.
+ * Logs each attempt to Logs/cron_legacy_graph_archive.txt via Page::quick_log.
+ */
+function legacy_archive_yest_stitched_graphs() {
+	$pairs = legacy_yest_stitched_archive_pairs();
+	$yearDir = dirname($pairs[0][1]);
+	if(!is_dir($yearDir)) {
+		if(!mkdir($yearDir, 0775, true) && !is_dir($yearDir)) {
+			Page::quick_log('cron_legacy_graph_archive.txt', 'FAIL mkdir ' . $yearDir);
+			return false;
+		}
+	}
+
+	$okAll = true;
+	$didWork = false;
+	foreach($pairs as $pair) {
+		$source = $pair[0];
+		$dest = $pair[1];
+		if(file_exists($dest)) {
+			continue;
+		}
+		$didWork = true;
+		if(!file_exists($source)) {
+			Page::quick_log('cron_legacy_graph_archive.txt', 'FAIL missing source ' . $source . ' -> ' . $dest);
+			$okAll = false;
+			continue;
+		}
+		$copied = copy($source, $dest);
+		Page::quick_log(
+			'cron_legacy_graph_archive.txt',
+			($copied ? 'ok' : 'FAIL copy') . ' ' . $source . ' -> ' . $dest
+		);
+		if(!$copied) {
+			$okAll = false;
+		}
+	}
+	return $didWork ? $okAll : true;
+}
 
 function legacy_graph_stitch() {
 	$im1 = @imagecreatefrompng(LEGACY_GENERATED_ROOT . '1.png');
