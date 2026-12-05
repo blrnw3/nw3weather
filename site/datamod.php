@@ -95,6 +95,53 @@ function dataModWriteDatm($path, $lines) {
 	return DatmWriter::writeLines($path, $out);
 }
 
+/** Matches Cron::DATM_CHECK_TIME. The 06:03 London job appends a 0-row for yesterday if missing. */
+function dataModDatmCheckTime() {
+	return '0603';
+}
+
+/** CSV day index: line 0 is the header, so 1 January is 1. */
+function dataModCsvDayIndex($timestamp) {
+	return intval(date('z', $timestamp)) + 1;
+}
+
+function dataModRowExists($lines, $timestamp) {
+	$index = dataModCsvDayIndex($timestamp);
+	return isset($lines[$index]) && trim($lines[$index]) !== '';
+}
+
+function dataModRelativeTime($seconds) {
+	if ($seconds < 60) {
+		return 'in under a minute';
+	}
+	$minutes = intval(round($seconds / 60));
+	if ($minutes < 60) {
+		return 'in ' . $minutes . ' minute' . ($minutes === 1 ? '' : 's');
+	}
+	$hours = intdiv($minutes, 60);
+	$remain = $minutes % 60;
+	$hourText = $hours . ' hour' . ($hours === 1 ? '' : 's');
+	if ($remain === 0) {
+		return 'in ' . $hourText;
+	}
+	return 'in ' . $hourText . ' ' . $remain . ' minute' . ($remain === 1 ? '' : 's');
+}
+
+/** Next 06:03 Europe/London, with a short clock time and relative phrase. */
+function dataModNextCheckDescription() {
+	$hhmm = dataModDatmCheckTime();
+	$hour = intval(substr($hhmm, 0, 2));
+	$minute = intval(substr($hhmm, 2, 2));
+	$tz = new DateTimeZone('Europe/London');
+	$now = new DateTimeImmutable('now', $tz);
+	$next = $now->setTime($hour, $minute, 0);
+	if ($now >= $next) {
+		$next = $next->modify('+1 day');
+	}
+	$seconds = $next->getTimestamp() - $now->getTimestamp();
+	return $next->format('j M H:i') . ', ' . dataModRelativeTime($seconds);
+}
+
 if (!Page::$me && !Page::$nw3) {
 	echo Page::getStatusDiv('Not allowed from this IP. Admin only!', true);
 	Page::End();
@@ -144,11 +191,6 @@ $sunsetTime = nw3_sunset($modTimestamp, NW3_SUN_STRING, Site::LATITUDE, Site::LO
 	</p>
 
 <?php
-$datmCheckTime = '0603';
-if (date('Hi') < $datmCheckTime) {
-	echo Page::getStatusDiv('<b>WARNING: TOO EARLY!</b><br />Cannot make edits until after ' . $datmCheckTime, true);
-}
-
 echo '<p><a href="https://www.wunderground.com/history/daily/gb/london/EGLC/date/'
 	. dataModEscape(date('Y-n-d', $modTimestamp)) . '">EGLC history</a><br />';
 if (is_file($dattPath)) {
@@ -173,20 +215,34 @@ if (!is_readable($datPath) || !is_readable($dattPath) || !is_readable($datmPath)
 $modData = file($datPath);
 $modDataT = file($dattPath);
 $modDataM = file($datmPath);
-$lineIndex = count($modData) - $dtm;
-$lineIndexT = count($modDataT) - $dtm;
-$lineIndexM = count($modDataM) - $dtm;
-if ($lineIndex < 0 || $lineIndexT < 0 || $lineIndexM < 0
-	|| !isset($modData[$lineIndex]) || !isset($modDataT[$lineIndexT]) || !isset($modDataM[$lineIndexM])) {
-	echo Page::getStatusDiv('The selected day is outside the available data.', true);
-	echo '</div>';
-	Page::End();
-	exit;
+// Index by calendar day (header + day-of-year), not count($file)-$dtm. If yesterday's
+// datm row is still missing, the count-based index would edit the previous day's row.
+$lineIndex = dataModCsvDayIndex($modTimestamp);
+$lineIndexT = $lineIndex;
+$lineIndexM = $lineIndex;
+$datExists = dataModRowExists($modData, $modTimestamp);
+$dattExists = dataModRowExists($modDataT, $modTimestamp);
+$datmRowExists = dataModRowExists($modDataM, $modTimestamp);
+$canEditDay = $datExists && $dattExists && $datmRowExists;
+$dayLabel = date('jS F Y', $modTimestamp);
+if ($datmRowExists) {
+	echo Page::getStatusDiv('A datm row exists for ' . dataModEscape($dayLabel)
+		. '. Edits are safe now and will stick.', false);
+} else {
+	$isYesterday = date('Ymd', $modTimestamp) === date('Ymd', Date::$dtstamp_yest);
+	if ($isYesterday) {
+		echo Page::getStatusDiv('No datm row for ' . dataModEscape($dayLabel)
+			. ' yet. Editing isn\'t possible until the 06:03 London append ('
+			. dataModEscape(dataModNextCheckDescription()) . ').', true);
+	} else {
+		echo Page::getStatusDiv('No datm row for ' . dataModEscape($dayLabel)
+			. ' yet. Editing isn\'t possible. The 06:03 London check only appends a missing row for yesterday.', true);
+	}
 }
 
-$modLine = explode(',', $modData[$lineIndex]);
-$modLineT = explode(',', $modDataT[$lineIndexT]);
-$modLineM = str_ireplace('?', ',', DatmWriter::parseLine($modDataM[$lineIndexM]));
+$modLine = $datExists ? explode(',', $modData[$lineIndex]) : array();
+$modLineT = $dattExists ? explode(',', $modDataT[$lineIndexT]) : array();
+$modLineM = $datmRowExists ? str_ireplace('?', ',', DatmWriter::parseLine($modDataM[$lineIndexM])) : array();
 
 $missing = array();
 for ($i = count($modDataM) - 1; $i >= 0; $i--) {
@@ -201,7 +257,9 @@ foreach ($missing as $missingDay) {
 echo '</p>';
 
 if (isset($_POST['pwd'])) {
-	if (AdminAuth::check('ADMIN_DATAMOD_PASSWORD', $_POST['pwd'])) {
+	if (!$canEditDay) {
+		echo Page::getStatusDiv('Cannot save: this day has no datm row yet.', true);
+	} elseif (AdminAuth::check('ADMIN_DATAMOD_PASSWORD', $_POST['pwd'])) {
 		$dailyLimit = min(count($modLine) - 2, count($types_original));
 		for ($i = 0; $i < $dailyLimit; $i++) {
 			$name = $types_original[$i];
@@ -241,11 +299,11 @@ if (isset($_POST['pwd'])) {
 }
 
 $flags = array();
-if (isset($types['tmin'], $types['nightmin'])
+if ($canEditDay && isset($types['tmin'], $types['nightmin'])
 	&& $modLine[$types['tmin']] !== $modLine[$types['nightmin']]) {
 	$flags[$types['nightmin']] = true;
 }
-if (isset($types['tmax'], $types['daymax'])
+if ($canEditDay && isset($types['tmax'], $types['daymax'])
 	&& $modLine[$types['tmax']] !== $modLine[$types['daymax']]) {
 	$flags[$types['daymax']] = true;
 }
@@ -260,6 +318,7 @@ $targetEnd = date('Ymd', $modTimestamp) . '.png';
 	</form>
 	<p>Viewing <?php echo dataModEscape(date('jS F Y', $modTimestamp)); ?></p>
 
+<?php if ($canEditDay) { ?>
 	<form method="post" action="">
 		<div class="table-main">
 			<table class="table1" cellpadding="4">
@@ -329,6 +388,7 @@ $targetEnd = date('Ymd', $modTimestamp) . '.png';
 			<input type="submit" value="Submit Changes" />
 		</p>
 	</form>
+<?php } ?>
 
 <?php
 $smallGraph = $targetStart . 'small_' . $targetEnd;
