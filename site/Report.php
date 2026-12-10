@@ -57,7 +57,7 @@ class Report {
 
 	// ---- Option lists ----
 	public static $ranknumOptions = [10, 25, 50, 100, 250];
-	public static $periodLengthOptions = [3, 5, 7, 14, 30, 90, 365];
+	public static $periodLengthOptions = [3, 5, 7, 10, 14, 30, 90, 365];
 	public static $spanOptions = ['full', 'mtd', 'ytd', 'winter', 'spring', 'summer', 'autumn', 'seasonal', 'h1', 'h2'];
 	public $startYearOptions;
 	public $availSummaryTypes;
