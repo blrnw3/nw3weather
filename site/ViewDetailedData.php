@@ -1350,7 +1350,75 @@ class ViewDetailedData {
 		$html .= '<div>' . $this->disp($full, $unit)
 			. $this->periodNormDiffSuffix($actual, $full, $unit) . '</div>';
 		$html .= '</div>';
+		if ($kind === 'year' && $this->groupName === 'rain') {
+			$html .= $this->rainDaysOffsetRowHtml($actual, $toDate, $stripe);
+		}
 		return $html;
+	}
+
+	/**
+	 * Rain annual table: row under "Full year" giving how many days of normal
+	 * rainfall separate this year's total so far from the year-to-date normal,
+	 * with the date on which the cumulative normal equalled that total.
+	 */
+	private function rainDaysOffsetRowHtml($actual, $toDate, $stripe) {
+		if (!nw3_is_numeric($actual) || !nw3_is_numeric($toDate)) {
+			return '';
+		}
+		LTA::init();
+		$y = (int)Date::$dyear;
+		$actual = (float)$actual;
+		$nDays = (int)date('z', Date::mkdate(12, 31, $y)) + 1;
+		$todayIdx = (int)date('z', Date::mkdate((int)Date::$dmonth, (int)Date::$dday, $y));
+		// Cumulative normal at the end of each day: $cum[i] = 1 Jan .. day i.
+		$cum = [0.0];
+		for ($i = 0; $i < $nDays; $i++) {
+			$ts = Date::mkdate(1, $i + 1, $y);
+			$n = LTA::getDailyAnom('rain', (int)date('n', $ts), (int)date('j', $ts), $y);
+			$cum[$i + 1] = $cum[$i] + (nw3_is_numeric($n) ? (float)$n : 0.0);
+		}
+		// Position x (days since 1 Jan 00:00) where the cumulative normal equals $actual,
+		// interpolating linearly within the day.
+		$x = null;
+		if ($actual <= 0.0) {
+			$x = 0.0;
+		} elseif ($actual >= $cum[$nDays]) {
+			$last = $cum[$nDays] - $cum[$nDays - 1];
+			$x = ($last > 0) ? $nDays + ($actual - $cum[$nDays]) / $last : (float)$nDays;
+		} else {
+			for ($i = 0; $i < $nDays; $i++) {
+				if ($cum[$i + 1] >= $actual && $cum[$i + 1] > $cum[$i]) {
+					$x = $i + ($actual - $cum[$i]) / ($cum[$i + 1] - $cum[$i]);
+					break;
+				}
+			}
+		}
+		if ($x === null) {
+			return '';
+		}
+		$todayEnd = $todayIdx + 1;
+		$offset = $x - $todayEnd; // negative = behind, positive = ahead
+		$days = (int)round(abs($offset));
+		$behind = ($actual < (float)$toDate);
+		$tip = 'How many days of normal rainfall it would take to catch up to (or how far ahead of) '
+			. 'the year-to-date normal. The date is when the normal year-to-date total equalled '
+			. "this year's total so far.";
+		if ($days === 0) {
+			$label = 'On track';
+			$value = '0 days';
+		} else {
+			$label = $behind ? 'Days behind' : 'Days ahead';
+			$dateIdx = $behind ? $todayIdx - $days : $todayIdx + $days;
+			if ($dateIdx < 0) {
+				$dateIdx = 0;
+			} elseif ($dateIdx > $nDays - 1) {
+				$dateIdx = $nDays - 1;
+			}
+			$dts = Date::mkdate(1, $dateIdx + 1, $y);
+			$value = $days . ($days === 1 ? ' day' : ' days') . ' (' . date('j M', $dts) . ')';
+		}
+		return '<div class="' . $stripe . ' kv-norm-row" title="' . htmlspecialchars($tip) . '">'
+			. '<div>' . $label . '</div><div>' . $value . '</div></div>';
 	}
 
 	/** Signed "(±a unit, ±b%)" vs a normal, or empty if either value is missing. */
