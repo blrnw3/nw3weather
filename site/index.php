@@ -534,6 +534,7 @@ $runStr = $runYears . ' year' . ($runYears === 1 ? '' : 's')
 	<a href="/wxdataday.php">Data tables</a>
 	<a href="/RankDay.php">Rankings</a>
 	<a href="wx8.php">About the station</a>
+	<a href="https://lab.nw3weather.co.uk/">Lab</a>
 </div>
 
 <?php
