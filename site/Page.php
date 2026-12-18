@@ -367,9 +367,14 @@ END;
 
 			$class = $classes ? ' class="'. implode(" ", $classes) . '"' : '';
 			// Pages in this shell link relatively; root utilities use an absolute path.
-			$isV5 = file_exists(__DIR__ . '/' . $item["page"] . '.php');
-			$href = ($isV5 ? '' : '/') . $item["page"] . '.php';
-			$keepVt = in_array($item["page"], $vartypePages, true);
+			// An item may instead give an explicit "href" (e.g. an off-site link).
+			if (isset($item["href"])) {
+				$href = $item["href"];
+			} else {
+				$isV5 = file_exists(__DIR__ . '/' . $item["page"] . '.php');
+				$href = ($isV5 ? '' : '/') . $item["page"] . '.php';
+			}
+			$keepVt = isset($item["page"]) && in_array($item["page"], $vartypePages, true);
 			if ($keepVt && $vartype !== '') {
 				$href .= '?vartype=' . rawurlencode($vartype);
 			}
@@ -593,6 +598,12 @@ END;
 					"text" => "My Site on the Web and Useful Weather Links",
 					"page" => "wx9",
 					"num" => 9,
+				],
+				[
+					"title" => "Lab",
+					"text" => "Experimental pages on the nw3weather lab",
+					"href" => "https://lab.nw3weather.co.uk/",
+					"num" => 0,
 				],
 			]
 		];
