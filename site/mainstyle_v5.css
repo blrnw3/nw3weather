@@ -1022,6 +1022,91 @@ div.charts-with-title .wxchart {
 .ar-break tr.ar-total .ar-sub { font-weight: 400; }
 .ar-manual { margin-top: 1.5rem; }
 
+/* Annual report (wxhistyear): gauges, interactive charts, breakdown bars, spells, standout days, comparison */
+.ar-gauge { margin: 4px 0 8px; }
+.ar-gauge-track { position: relative; height: 7px; background: #e4eee6; border-radius: 4px; overflow: visible; }
+.ar-gauge-band { position: absolute; top: 0; bottom: 0; background: #b9d8be; border-radius: 3px; }
+.ar-gauge-med { position: absolute; top: -2px; bottom: -2px; width: 2px; background: #3e6b48; transform: translateX(-1px); }
+.ar-gauge-dot { position: absolute; top: 50%; width: 11px; height: 11px; border-radius: 50%; border: 2px solid #fff; box-shadow: 0 0 0 1px rgba(0,0,0,.25); transform: translate(-50%,-50%); }
+.ar-gauge-lbls { display: flex; justify-content: space-between; font-size: 0.7rem; line-height: 1.2; color: #5b6b5f; margin-top: 3px; }
+
+.ar-chart-panel { background: #fff; border: 1px solid #cfe6cc; border-radius: 6px; padding: 12px 14px; margin: 8px 0 18px; max-width: 100%; box-sizing: border-box; }
+.ar-tabs { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 10px; }
+.ar-tab-btn { background: #f2fafd; color: #0B6121; border: 1px solid #b5d8bc; border-radius: 4px; padding: 5px 10px; font-size: 0.84rem; font-family: inherit; cursor: pointer; display: inline-flex; align-items: center; gap: 4px; }
+.ar-tab-btn:hover { background: #e3f7e1; }
+.ar-tab-btn.active { background: #168843; color: #fff; border-color: #0B6121; font-weight: 600; }
+.ar-chart-legend { display: flex; flex-wrap: wrap; gap: 10px; font-size: 0.78rem; line-height: 1.4; color: #445; margin-bottom: 6px; }
+.ar-chart-legend span { display: inline-flex; align-items: center; gap: 4px; }
+.ar-chart-legend i { display: inline-block; width: 11px; height: 11px; border-radius: 2px; }
+.ar-chart-wrap { width: 100%; overflow: hidden; }
+.ar-chart-wrap svg { width: 100%; height: auto; display: block; }
+.ar-chart-cap { margin: 8px 0 0; font-size: 0.8rem; line-height: 1.4; color: #556; }
+.ar-tip { position: fixed; z-index: 9998; pointer-events: none; background: rgba(15,28,19,.93); color: #fff; padding: 7px 10px; border-radius: 5px; font-size: 0.8rem; line-height: 1.4; box-shadow: 0 3px 12px rgba(0,0,0,.28); max-width: 260px; }
+
+/* Inline mini bars inside monthly breakdown table */
+.ar-div-bar, .ar-pct-bar { display: block; position: relative; height: 6px; min-width: 46px; margin: 3px auto 0; background: rgba(255,255,255,0.75); border: 1px solid rgba(0,0,0,0.22); border-radius: 3px; overflow: hidden; box-sizing: border-box; }
+.ar-div-mid, .ar-pct-tick { position: absolute; top: 0; bottom: 0; left: 50%; width: 1px; background: rgba(0,0,0,0.42); z-index: 2; }
+.ar-div-fill { position: absolute; top: 0; bottom: 0; border-radius: 2px; z-index: 1; }
+.ar-pct-fill { display: block; height: 100%; border-radius: 2px; }
+
+/* Records & longest spells */
+.ar-twocol { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 12px; margin: 8px 0 18px; }
+.ar-box { background: #fff; border: 1px solid #cfe6cc; border-radius: 6px; padding: 12px 14px; box-sizing: border-box; }
+.ar-box h3 { margin: 0 0 8px; font-size: 0.98rem; color: #05664A; }
+.ar-box h3 small { font-weight: 400; color: #556; font-size: 0.82rem; }
+.ar-rec-pills { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 9px; }
+.ar-rec-pill { display: inline-block; padding: 3px 9px; border-radius: 12px; font-size: 0.8rem; border: 1px solid transparent; }
+.ar-rec-pill.warm { background: #fdecea; border-color: #f5c2bc; color: #8c2218; }
+.ar-rec-pill.cold { background: #eaf2fd; border-color: #bdd6f8; color: #1b4d8e; }
+.ar-rec-pill.wet { background: #e7f5fb; border-color: #b2dff2; color: #05517a; }
+.ar-rec-pill.sun { background: #fef7e0; border-color: #f3d88b; color: #7a5100; }
+.ar-rec-list, .ar-spell-list { margin: 0; padding: 0; list-style: none; font-size: 0.85rem; line-height: 1.55; color: #223; }
+.ar-rec-list li { margin-bottom: 4px; }
+.ar-spell-list li { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 6px; padding: 4px 0; border-bottom: 1px solid #edf4ee; }
+.ar-spell-list li:last-child { border-bottom: 0; }
+.ar-spell-list li small { color: #556; }
+
+/* Standout days cards */
+.ar-standout-grid { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 9px; margin: 8px 0 18px; }
+@media only screen and (max-width: 960px) { .ar-standout-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
+.ar-scard { background: #fff; border: 1px solid #dce6de; border-left: 4px solid #168843; border-radius: 5px; padding: 8px 10px; box-sizing: border-box; }
+.ar-scard.t-warm { border-left-color: #d94e28; }
+.ar-scard.t-cold { border-left-color: #1b6ca8; }
+.ar-scard.t-blue { border-left-color: #0077b6; }
+.ar-scard.t-amber { border-left-color: #d68910; }
+.ar-scard.t-green { border-left-color: #168843; }
+.ar-scard.t-muted { border-left-color: #5c7066; }
+.ar-scard .sc-l { font-size: 0.76rem; color: #556; text-transform: uppercase; letter-spacing: 0.02em; }
+.ar-scard .sc-v { font-size: 1.15rem; font-weight: 700; color: #1b2a1e; margin: 2px 0; }
+.ar-scard .sc-d { font-size: 0.82rem; color: #445; }
+
+/* Multi-year comparison bars */
+.ar-cmp-bars { display: grid; gap: 4px; margin-top: 8px; }
+.ar-cmp-row { display: grid; grid-template-columns: 30px 44px 1fr 62px; align-items: center; gap: 8px; padding: 3px 6px; border-radius: 4px; text-decoration: none !important; color: #223 !important; font-size: 0.84rem; line-height: 1.3; }
+.ar-cmp-row:hover { background: #f0f8f1; }
+.ar-cmp-row.is-cur { background: #e8f6ea; font-weight: 700; color: #0B6121 !important; }
+.ar-cmp-rk { color: #667; font-size: 0.75rem; text-align: right; }
+.ar-cmp-yr { font-variant-numeric: tabular-nums; }
+.ar-cmp-track { display: block; height: 12px; background: #edf4ee; border-radius: 3px; overflow: hidden; }
+.ar-cmp-fill { display: block; height: 100%; border-radius: 3px; }
+.ar-cmp-val { text-align: right; font-variant-numeric: tabular-nums; }
+
+/* Collapsed monthly chart selector */
+.ar-mchart-bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 10px; }
+.ar-mchart-quick { margin-bottom: 0; }
+.ar-mchart-picker { display: inline-flex; align-items: center; gap: 6px; font-size: 0.84rem; color: #445; }
+.ar-mchart-select { font-size: 0.85rem; padding: 4px 8px; border: 1px solid #b5d8bc; border-radius: 4px; background: #fff; color: #1b2a1e; max-width: 100%; }
+
+.ar-timelapse video { max-width: 100%; height: auto; }
+
+@media only screen and (max-width: 680px) {
+	.ar-chart-panel, .ar-box { padding: 10px; }
+	.ar-cmp-row { grid-template-columns: 26px 40px 1fr 56px; gap: 5px; font-size: 0.78rem; }
+	.ar-standout-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+	.ar-tab-btn { font-size: 0.78rem; padding: 4px 8px; }
+}
+
+
 /* Legacy wide HTML tables: scroll rather than crush the page */
 .table-scroll {
 	overflow-x: auto;
