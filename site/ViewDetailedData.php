@@ -1785,6 +1785,8 @@ class ViewDetailedData {
 
 		if ($this->groupName === 'sun') {
 			$this->renderTodaySunTracker();
+			require_once __DIR__ . '/SunPages.php';
+			SunPages::renderSunshineHours();
 		}
 
 		if ($this->isSummableDetail()) {
