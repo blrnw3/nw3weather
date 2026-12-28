@@ -4094,11 +4094,11 @@ body.cam-modal-open {
 	gap: 0.45rem 0.75rem;
 	font-size: 0.95rem;
 	margin-top: 0.35rem;
-	max-width: 36rem;
+	max-width: 44rem;
 }
 .nearby-row {
 	display: grid;
-	grid-template-columns: 1fr auto auto auto;
+	grid-template-columns: minmax(0, 1fr) auto auto auto auto;
 	gap: 0.35rem 0.75rem;
 	align-items: baseline;
 }
@@ -4130,7 +4130,7 @@ body.cam-modal-open {
 	color: #333;
 }
 .nearby-nodata {
-	grid-column: span 3;
+	grid-column: span 4;
 	color: #666;
 	font-size: 0.9rem;
 }
@@ -4139,6 +4139,19 @@ body.cam-modal-open {
 	font-size: 0.8rem;
 	color: #555;
 	margin: 0.7rem 0 0;
+}
+.nearby-vs {
+	white-space: nowrap;
+	text-align: right;
+	min-width: 2.6rem;
+}
+.nearby-diff.pos { color: #b91c1c; }
+.nearby-diff.neg { color: #1d4ed8; }
+.nearby-diff.ref { color: #777; font-weight: normal; }
+.wx-card-nearby .wx-card-head .nearby-more {
+	margin-left: auto;
+	font-size: 0.85rem;
+	font-weight: normal;
 }
 @media only screen and (max-width: 520px) {
 	.nearby-table { font-size: 0.88rem; }

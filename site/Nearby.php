@@ -54,16 +54,6 @@ class Nearby {
 				'url' => self::IEM_SITE . '?network=GB__ASOS&station=EGWU',
 				'sources' => array('iem' => 'EGWU', 'synop' => '03672'),
 			),
-			'city' => array(
-				'id' => 'city',
-				'name' => 'London City',
-				'lat' => 51.505,
-				'lon' => 0.055,
-				'elev_m' => 10,
-				'elev_source' => 'published',
-				'url' => self::IEM_SITE . '?network=GB__ASOS&station=EGLC',
-				'sources' => array('iem' => 'EGLC', 'synop' => null),
-			),
 		);
 	}
 
@@ -777,17 +767,10 @@ class Nearby {
 	}
 
 	public static function rows() {
-		$cache = self::readCache();
-		$rows = array(self::thisStation());
-		if ($cache && !empty($cache['stations']) && is_array($cache['stations'])) {
-			foreach ($cache['stations'] as $s) {
-				$rows[] = $s;
-			}
-		}
-		return $rows;
+		return array_values(self::pageStations(false));
 	}
 
-	public static function renderHomeCard($innerOnly = false) {
+	public static function renderHomeCard($innerOnly = false, $showMore = true) {
 		$rows = self::rows();
 		$cache = self::readCache();
 		$hasCache = ($cache && !empty($cache['stations']));
@@ -795,20 +778,27 @@ class Nearby {
 			echo '<div class="wx-cards home-nearby" id="nearby-wrap">';
 		}
 		echo '<div class="wx-card wx-card-nearby" id="nearby-card">';
-		echo '<div class="wx-card-head"><span class="wx-card-label">Weather nearby</span></div>';
+		echo '<div class="wx-card-head"><span class="wx-card-label">Weather nearby</span>'
+			. ($showMore ? '<a class="nearby-more" href="' . self::PAGE_URL . '">More nearby &rarr;</a>' : '') . '</div>';
 		if (!$hasCache) {
 			echo '<p class="nearby-unavailable">Nearby observations have not been cached yet. They appear after the next scheduled cron refresh (every 10 minutes, via cron_main.php).</p>';
 		} else {
 			echo '<div class="nearby-table" id="nearby-stations">';
 			echo '<div class="nearby-row nearby-head">';
-			echo '<div></div><div>Temp</div><div>Lo–Hi</div><div>Rain today</div>';
+			echo '<div></div><div>Temp</div><div>Lo–Hi</div><div>Rain today</div><div title="Temperature difference from Hampstead">vs NW3</div>';
 			echo '</div>';
 			$now = time();
+			$nw3T = null;
 			foreach ($rows as $s) {
-				self::renderRow($s, $now);
+				if (isset($s['id']) && $s['id'] === 'nw3') {
+					$nw3T = self::rowTemp($s);
+				}
+			}
+			foreach ($rows as $s) {
+				self::renderRow($s, $now, $nw3T);
 			}
 			echo '</div>';
-			echo '<p class="nearby-note">Airport temperatures from the Iowa Environmental Mesonet and NOAA Aviation Weather; St James’s Park and daily rainfall from Ogimet SYNOP.</p>';
+			echo '<p class="nearby-note">Airport temperatures from the Iowa Environmental Mesonet and NOAA Aviation Weather; St James’s Park and daily rainfall from Ogimet SYNOP; Islington and Potters Bar from APRS/CWOP amateur stations. “vs NW3” is each site’s current temperature minus Hampstead’s.' . ($showMore ? '<a href="' . self::PAGE_URL . '" style="white-space:nowrap">Map, charts and station details &rarr;</a>' : '') . '</p>';
 		}
 		echo '</div>'; // #nearby-card
 		if (!$innerOnly) {
@@ -816,7 +806,7 @@ class Nearby {
 		}
 	}
 
-	private static function renderRow($s, $now) {
+	private static function renderRow($s, $now, $nw3T = null) {
 		$stale = false;
 		$ts = self::ts(isset($s['observed_at']) ? $s['observed_at'] : null);
 		if ($ts && ($now - $ts) > 2 * 3600) {
@@ -865,10 +855,413 @@ class Nearby {
 				$hilo = Wx::conv($lo, Wx::Temperature, false) . '–' . Wx::conv($hi, Wx::Temperature, false);
 			}
 			$rain = ($s['rain_today_mm'] === null) ? '–' : Wx::conv($s['rain_today_mm'], Wx::Rain);
+			$t = self::rowTemp($s);
+			$isNw3 = (!empty($s['id']) && $s['id'] === 'nw3');
+			$diff = (!$isNw3 && $t !== null && $nw3T !== null) ? ($t - $nw3T) : null;
 			echo '<div class="nearby-temp">' . $temp . '</div>';
 			echo '<div class="nearby-hilo">' . $hilo . '</div>';
 			echo '<div class="nearby-rain">' . $rain . '</div>';
+			echo '<div class="nearby-vs">' . ($isNw3 ? '<span class="nearby-diff ref">ref</span>' : self::diffHtml($diff)) . '</div>';
 		}
 		echo '</div>';
+	}
+
+	const HISTORY_FILE = 'nearby-history.jsonl';
+	const HISTORY_MAX = 600;      // ~48 h at one snapshot per 5 minutes
+	const HISTORY_MIN_GAP = 240;  // seconds between snapshots
+	const PAGE_URL = 'nearby.php';
+
+	/** Amateur (APRS/CWOP) neighbours, read from the EXT_*.json files cron_main.php already writes. */
+	public static function amateurCatalog() {
+		return array(
+			'islington' => array(
+				'id' => 'islington', 'name' => 'Islington (2E0RGX-13)', 'short' => 'Islington',
+				'file' => 'EXT_islington.json',
+				'lat' => 51.5390, 'lon' => -0.1030, 'elev_m' => 33,
+				'setting' => 'Dense inner-north London urban',
+				'source' => 'APRS / CWOP station 2E0RGX-13',
+			),
+			'potters' => array(
+				'id' => 'potters', 'name' => 'Potters Bar (G6LTT)', 'short' => 'Potters Bar',
+				'file' => 'EXT_potters.json',
+				'lat' => 51.6930, 'lon' => -0.1780, 'elev_m' => 110,
+				'setting' => 'Outer northern ridge / Hertfordshire green belt',
+				'source' => 'APRS / CWOP station G6LTT',
+			),
+		);
+	}
+
+	public static function amateurStation($st) {
+		$rec = array(
+			'id' => $st['id'],
+			'name' => $st['name'],
+			'url' => null,
+			'lat' => $st['lat'],
+			'lon' => $st['lon'],
+			'elev_m' => $st['elev_m'],
+			'dist_km' => self::haversineKm($st['lat'], $st['lon']),
+			'temp_c' => null,
+			'temp_min_c' => null,
+			'temp_max_c' => null,
+			'rain_today_mm' => null,
+			'observed_at' => null,
+			'available' => false,
+			'wind_mph' => null,
+			'hum' => null,
+			'amateur' => true,
+		);
+		$path = ROOT . $st['file'];
+		if (!is_file($path)) {
+			return $rec;
+		}
+		$j = json_decode((string)@file_get_contents($path), true);
+		$e = (is_array($j) && isset($j['entries'][0]) && is_array($j['entries'][0])) ? $j['entries'][0] : null;
+		if (!$e || !isset($e['temp']) || !is_numeric($e['temp'])) {
+			return $rec;
+		}
+		$ts = (isset($e['time']) && is_numeric($e['time'])) ? (int)$e['time'] : (int)@filemtime($path);
+		$rec['temp_c'] = round((float)$e['temp'], 1);
+		$rec['rain_today_mm'] = (isset($e['rain_mn']) && is_numeric($e['rain_mn'])) ? round((float)$e['rain_mn'], 1) : null;
+		$rec['wind_mph'] = (isset($e['wind_speed']) && is_numeric($e['wind_speed'])) ? round((float)$e['wind_speed'] * 2.236936, 1) : null;
+		$rec['hum'] = (isset($e['humidity']) && is_numeric($e['humidity'])) ? (int)round((float)$e['humidity']) : null;
+		$rec['observed_at'] = self::isoZ($ts);
+		// Older than the nearby cache's last-good window: treat as missing.
+		$rec['available'] = ($ts > 0 && (time() - $ts) <= self::STALE_MAX);
+		return $rec;
+	}
+
+	public static function bearing($lat, $lon) {
+		$p1 = deg2rad(Site::LATITUDE);
+		$p2 = deg2rad($lat);
+		$dl = deg2rad($lon - Site::LONGITUDE);
+		$b = rad2deg(atan2(sin($dl) * cos($p2), cos($p1) * sin($p2) - sin($p1) * cos($p2) * cos($dl)));
+		$pts = array('N','NNE','NE','ENE','E','ESE','SE','SSE','S','SSW','SW','WSW','W','WNW','NW','NNW');
+		return $pts[((int)round(fmod($b + 360.0, 360.0) / 22.5)) % 16];
+	}
+
+	/** Signed temperature difference in the visitor's units, e.g. "+1.2" / "−0.8". */
+	public static function diffLabel($d) {
+		$v = Wx::convNum($d, Wx::AbsTemp);
+		if ($v === null) {
+			$v = (float)$d;
+		}
+		$v = round((float)$v, 1);
+		if ($v == 0) {
+			return '0.0';
+		}
+		return ($v > 0 ? '+' : '&minus;') . number_format(abs($v), 1);
+	}
+
+	public static function diffHtml($d) {
+		if ($d === null) {
+			return '&ndash;';
+		}
+		$cls = ($d > 0.05) ? ' pos' : (($d < -0.05) ? ' neg' : '');
+		return '<span class="nearby-diff' . $cls . '">' . self::diffLabel($d) . '</span>';
+	}
+
+	/** Temperature of a row if it is usable, else null. */
+	private static function rowTemp($s) {
+		if (empty($s['available']) || !isset($s['temp_c']) || $s['temp_c'] === null || $s['temp_c'] === '') {
+			return null;
+		}
+		return (float)$s['temp_c'];
+	}
+
+	// ---------------------------------------------------------------- METAR
+
+	private static function magnusRh($t, $td) {
+		$es = exp(17.625 * $t / (243.04 + $t));
+		$e = exp(17.625 * $td / (243.04 + $td));
+		return (int)max(1, min(100, round(100.0 * $e / $es)));
+	}
+
+	/** Decode the Heathrow METAR in METAR.txt (written by cron_main.php). Null if unreadable. */
+	public static function readMetar() {
+		$path = ROOT . 'METAR.txt';
+		if (!is_file($path)) {
+			return null;
+		}
+		$raw = trim((string)@file_get_contents($path));
+		if ($raw === '') {
+			return null;
+		}
+		$parts = preg_split('/\s+/', $raw);
+		$out = array(
+			'raw' => $raw, 'obs_ts' => null, 'obs_utc' => null, 'auto' => false,
+			'wind_dir' => null, 'wind_vrb' => false, 'wind_kt' => null, 'gust_kt' => null,
+			'wind_mph' => null, 'gust_mph' => null, 'vis_m' => null, 'vis_label' => null,
+			'clouds' => array(), 'wx' => array(), 'temp' => null, 'dew' => null, 'hum' => null,
+			'press' => null, 'trend' => null,
+		);
+		$trendIdx = null;
+		foreach ($parts as $i => $tok) {
+			if (in_array($tok, array('NOSIG', 'TEMPO', 'BECMG'), true)) {
+				$trendIdx = $i;
+				break;
+			}
+			if ($tok === 'AUTO') {
+				$out['auto'] = true;
+			} elseif (preg_match('/^(\d{2})(\d{2})(\d{2})Z$/', $tok, $m)) {
+				$out['obs_utc'] = $m[2] . ':' . $m[3] . 'Z';
+				$nowUtc = new DateTime('@' . time());
+				$nowUtc->setTimezone(new DateTimeZone('UTC'));
+				$day = (int)$m[1];
+				$yr = (int)$nowUtc->format('Y');
+				$mo = (int)$nowUtc->format('m');
+				if ($day > (int)$nowUtc->format('d') + 1) {
+					$prev = new DateTime($nowUtc->format('Y-m-01') . ' 00:00:00', new DateTimeZone('UTC'));
+					$prev->modify('-1 month');
+					$yr = (int)$prev->format('Y');
+					$mo = (int)$prev->format('m');
+				}
+				$dt = DateTime::createFromFormat('!Y-m-d H:i', sprintf('%04d-%02d-%02d %s:%s', $yr, $mo, $day, $m[2], $m[3]), new DateTimeZone('UTC'));
+				if ($dt) {
+					$out['obs_ts'] = $dt->getTimestamp();
+				}
+			} elseif (preg_match('/^(VRB|\d{3})(\d{2,3})(?:G(\d{2,3}))?KT$/', $tok, $m)) {
+				if ($m[1] === 'VRB') {
+					$out['wind_vrb'] = true;
+				} else {
+					$out['wind_dir'] = (int)$m[1];
+				}
+				$out['wind_kt'] = (int)$m[2];
+				$out['wind_mph'] = round((int)$m[2] * 1.150779, 1);
+				if (isset($m[3]) && $m[3] !== '') {
+					$out['gust_kt'] = (int)$m[3];
+					$out['gust_mph'] = round((int)$m[3] * 1.150779, 1);
+				}
+			} elseif ($tok === 'CAVOK') {
+				$out['vis_m'] = 10000;
+				$out['vis_label'] = '> 10 km (CAVOK)';
+			} elseif ($tok === '9999') {
+				$out['vis_m'] = 10000;
+				$out['vis_label'] = '> 10 km';
+			} elseif ($out['vis_m'] === null && preg_match('/^(\d{4})$/', $tok)) {
+				$v = (int)$tok;
+				$out['vis_m'] = $v;
+				$out['vis_label'] = $v >= 1000 ? round($v / 1000.0, 1) . ' km' : $v . ' m';
+			} elseif (preg_match('/^(FEW|SCT|BKN|OVC|VV)(\d{3}|\/\/\/)(CB|TCU|\/{3})?$/', $tok, $m)) {
+				$out['clouds'][] = array(
+					'cov' => $m[1],
+					'ft' => ($m[2] === '///') ? null : ((int)$m[2] * 100),
+					'sig' => (isset($m[3]) && in_array($m[3], array('CB', 'TCU'), true)) ? $m[3] : null,
+				);
+			} elseif (preg_match('/^\/\/+?(CB|TCU)$/', $tok, $m)) {
+				$out['clouds'][] = array('cov' => 'SIG', 'ft' => null, 'sig' => $m[1]);
+			} elseif (in_array($tok, array('NCD', 'NSC', 'SKC', 'CLR'), true)) {
+				$out['clouds'][] = array('cov' => $tok, 'ft' => null, 'sig' => null);
+			} elseif (preg_match('/^(M?\d{2})\/(M?\d{2}|\/\/)$/', $tok, $m)) {
+				$t = (int)str_replace('M', '-', $m[1]);
+				$out['temp'] = (float)$t;
+				if ($m[2] !== '//') {
+					$td = (int)str_replace('M', '-', $m[2]);
+					$out['dew'] = (float)$td;
+					$out['hum'] = self::magnusRh((float)$t, (float)$td);
+				}
+			} elseif (preg_match('/^Q(\d{4})$/', $tok, $m)) {
+				$out['press'] = (float)((int)$m[1]);
+			} elseif (preg_match('/^A(\d{4})$/', $tok, $m)) {
+				$out['press'] = round(((int)$m[1]) / 100.0 * 33.8639, 0);
+			} elseif (preg_match('/^([+-]|VC)?(MI|PR|BC|DR|BL|SH|TS|FZ)?((?:DZ|RA|SN|SG|IC|PL|GR|GS|BR|FG|FU|VA|DU|SA|HZ)+)$/', $tok, $m)) {
+				$intMap = array('-' => 'Light', '+' => 'Heavy', 'VC' => 'Nearby');
+				$descMap = array('MI' => 'Shallow', 'PR' => 'Partial', 'BC' => 'Patches of', 'DR' => 'Drifting', 'BL' => 'Blowing', 'SH' => 'Showers of', 'TS' => 'Thunderstorm with', 'FZ' => 'Freezing');
+				$phMap = array('DZ' => 'drizzle', 'RA' => 'rain', 'SN' => 'snow', 'SG' => 'snow grains', 'IC' => 'ice crystals', 'PL' => 'ice pellets', 'GR' => 'hail', 'GS' => 'small hail', 'BR' => 'mist', 'FG' => 'fog', 'FU' => 'smoke', 'VA' => 'volcanic ash', 'DU' => 'dust', 'SA' => 'sand', 'HZ' => 'haze');
+				$pieces = array();
+				if ($m[1] !== '' && isset($intMap[$m[1]])) {
+					$pieces[] = $intMap[$m[1]];
+				}
+				if ($m[2] !== '' && isset($descMap[$m[2]])) {
+					$pieces[] = $descMap[$m[2]];
+				}
+				$phen = array();
+				for ($k = 0; $k < strlen($m[3]); $k += 2) {
+					$code = substr($m[3], $k, 2);
+					if (isset($phMap[$code])) {
+						$phen[] = $phMap[$code];
+					}
+				}
+				if ($phen) {
+					$pieces[] = implode(' & ', $phen);
+					$out['wx'][] = ucfirst(implode(' ', $pieces));
+				}
+			}
+		}
+		if ($trendIdx !== null) {
+			$out['trend'] = implode(' ', array_slice($parts, $trendIdx));
+		}
+		if ($out['temp'] === null && $out['wind_kt'] === null) {
+			return null;
+		}
+		return $out;
+	}
+
+	// ---------------------------------------------------------------- history
+
+	public static function historyPath() {
+		return V5_CACHE_ROOT . self::HISTORY_FILE;
+	}
+
+	/**
+	 * Append a snapshot of current station temperatures to cache/v5/nearby-history.jsonl
+	 * (at most one every HISTORY_MIN_GAP seconds, trimmed to HISTORY_MAX lines).
+	 * Called from cron_main.php and, as a fallback, from nearby.php. Never throws;
+	 * uses a non-blocking lock so concurrent requests never wait.
+	 */
+	public static function recordHistory() {
+		try {
+			$path = self::historyPath();
+			$dir = dirname($path);
+			if (!is_dir($dir) || !is_writable($dir)) {
+				return false;
+			}
+			$lf = @fopen($path . '.lock', 'c');
+			if (!$lf) {
+				return false;
+			}
+			if (!flock($lf, LOCK_EX | LOCK_NB)) {
+				fclose($lf);
+				return false;
+			}
+			$ok = false;
+			$lines = is_file($path) ? @file($path, FILE_IGNORE_NEW_LINES | FILE_SKIP_EMPTY_LINES) : array();
+			if (!is_array($lines)) {
+				$lines = array();
+			}
+			$now = time();
+			$lastTs = 0;
+			if ($lines) {
+				$last = json_decode($lines[count($lines) - 1], true);
+				if (is_array($last) && isset($last['ts'])) {
+					$lastTs = (int)$last['ts'];
+				}
+			}
+			if ($now - $lastTs >= self::HISTORY_MIN_GAP) {
+				$snap = array('ts' => $now, 's' => array());
+				foreach (self::pageStations(false) as $s) {
+					$t = self::rowTemp($s);
+					if ($t !== null) {
+						$snap['s'][$s['id']] = round($t, 1);
+					}
+				}
+				if ($snap['s']) {
+					$lines[] = json_encode($snap);
+					if (count($lines) > self::HISTORY_MAX) {
+						$lines = array_slice($lines, -self::HISTORY_MAX);
+					}
+					$ok = nw3_atomic_write($path, implode("\n", $lines) . "\n") !== false;
+				}
+			}
+			flock($lf, LOCK_UN);
+			fclose($lf);
+			return $ok;
+		} catch (Exception $e) {
+			return false;
+		}
+	}
+
+	/** History rows within the last 48 h: array(array('ts' => ..., '<id>' => temp)). */
+	public static function readHistory() {
+		$out = array();
+		$path = self::historyPath();
+		if (!is_file($path)) {
+			return $out;
+		}
+		$lines = @file($path, FILE_IGNORE_NEW_LINES | FILE_SKIP_EMPTY_LINES);
+		if (!is_array($lines)) {
+			return $out;
+		}
+		$cut = time() - 48 * 3600;
+		foreach ($lines as $ln) {
+			$j = json_decode($ln, true);
+			if (!is_array($j) || empty($j['ts']) || empty($j['s']) || !is_array($j['s'])) {
+				continue;
+			}
+			if ((int)$j['ts'] < $cut) {
+				continue;
+			}
+			$row = array('ts' => (int)$j['ts']);
+			foreach ($j['s'] as $id => $t) {
+				$id = ($id === 'egll') ? 'heathrow' : $id;
+				if ($id === 'city' || !is_numeric($t)) {
+					continue;
+				}
+				$row[$id] = (float)$t;
+			}
+			$out[] = $row;
+		}
+		return $out;
+	}
+
+	// ---------------------------------------------------------------- page data
+
+	/**
+	 * Stations for the nearby page and homepage card, in display order:
+	 * Hampstead, St James's Park, Heathrow, Northolt, Islington, Potters Bar.
+	 */
+	public static function pageStations($withMetar = true) {
+		$byId = array();
+		$cache = self::readCache();
+		if ($cache && !empty($cache['stations']) && is_array($cache['stations'])) {
+			foreach ($cache['stations'] as $s) {
+				if (isset($s['id'])) {
+					$byId[$s['id']] = $s;
+				}
+			}
+		}
+		$meta = array(
+			'stjames' => array('short' => "St James's Park", 'kind' => 'Met Office', 'setting' => 'Royal park in Westminster, central London (urban heat island core)', 'src' => 'Ogimet SYNOP 03770'),
+			'heathrow' => array('short' => 'Heathrow', 'kind' => 'Airport', 'setting' => 'Open airfield on the western edge of London', 'src' => 'IEM / NOAA METAR EGLL'),
+			'northolt' => array('short' => 'Northolt', 'kind' => 'Airport', 'setting' => 'RAF airfield in suburban west London', 'src' => 'IEM / NOAA METAR EGWU'),
+		);
+		$colors = array('nw3' => '#0B6121', 'stjames' => '#9333ea', 'heathrow' => '#d97706', 'northolt' => '#0891b2', 'islington' => '#dc2626', 'potters' => '#2563eb');
+
+		$n = self::thisStation();
+		$n['short'] = 'Hampstead';
+		$n['kind'] = 'This station';
+		$n['elev_m'] = 58;
+		$n['setting'] = 'Garden on the Hampstead ridge by the Heath, 58 m';
+		$n['src'] = 'Davis VP2 at the station (live)';
+		$n['wind_mph'] = isset(Live::$wind) && is_numeric(Live::$wind) ? (float)Live::$wind : null;
+		$n['hum'] = isset(Live::$humi) && is_numeric(Live::$humi) ? (int)round((float)Live::$humi) : null;
+		$list = array('nw3' => $n);
+
+		foreach ($meta as $id => $m) {
+			if (!isset($byId[$id])) {
+				continue;
+			}
+			$s = $byId[$id];
+			$ts = self::ts(isset($s['observed_at']) ? $s['observed_at'] : null);
+			if (!empty($s['available']) && $ts && (time() - $ts) > self::STALE_MAX) {
+				$s['available'] = false;
+			}
+			$list[$id] = array_merge($s, $m);
+		}
+		foreach (self::amateurCatalog() as $id => $a) {
+			$s = self::amateurStation($a);
+			$s['short'] = $a['short'];
+			$s['kind'] = 'Amateur';
+			$s['setting'] = $a['setting'];
+			$s['src'] = $a['source'];
+			$list[$id] = $s;
+		}
+		$metar = $withMetar ? self::readMetar() : null;
+		if ($metar && isset($list['heathrow'])) {
+			$list['heathrow']['wind_mph'] = $metar['wind_mph'];
+			$list['heathrow']['hum'] = $metar['hum'];
+		}
+		$now = time();
+		foreach ($list as $id => &$s) {
+			$s['color'] = isset($colors[$id]) ? $colors[$id] : '#333';
+			$s['bearing'] = ($id === 'nw3' || !isset($s['lat']) || $s['lat'] === null) ? '' : self::bearing($s['lat'], $s['lon']);
+			if (!isset($s['dist_km']) || $s['dist_km'] === null) {
+				$s['dist_km'] = ($id === 'nw3') ? 0 : self::haversineKm($s['lat'], $s['lon']);
+			}
+			$ts = self::ts(isset($s['observed_at']) ? $s['observed_at'] : null);
+			$s['ts'] = $ts;
+			$s['stale'] = $ts ? (($now - $ts) > 2 * 3600) : true;
+		}
+		unset($s);
+		return $list;
 	}
 }

@@ -576,6 +576,12 @@ END;
 			],
 			"other" => [
 				[
+					"title" => "Nearby",
+					"text" => "Weather nearby: Hampstead compared with other London stations",
+					"page" => "nearby",
+					"num" => 97,
+				],
+				[
 					"title" => $photos,
 					"text" => "My Weather Photography",
 					"page" => "wx7",
