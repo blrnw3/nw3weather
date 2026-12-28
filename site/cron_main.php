@@ -263,6 +263,14 @@ if(date('i') % 10 == 3) {
 		Page::quick_log('nearby_refresh_error.txt', $e->getMessage());
 	}
 }
+// Nearby page: append a snapshot of station temperatures to cache/v5/nearby-history.jsonl
+// (throttled to one every 5 minutes, last 48 h kept). Local files only; failures are isolated.
+try {
+	require_once ROOT.'Nearby.php';
+	Nearby::recordHistory();
+} catch (Throwable $e) {
+	Page::quick_log('nearby_history_error.txt', $e->getMessage());
+}
 
 //WU forecast retrieve
 // API key is dead
