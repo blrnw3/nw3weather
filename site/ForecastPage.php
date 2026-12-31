@@ -3,8 +3,7 @@
  * Forecast | Latest Maps (wx5.php) page renderer.
  *
  * Headline meteogram and both forecast tables (Next 36h 3-hourly and daily outlook)
- * share the main site's Forecast::meteogramSeries() / Forecast::threeHourPeriods()
- * (Yr.no / MET Norway). Multi-model spread (UKMO, ECMWF IFS, ICON, GFS), ensemble
+ * are built from a blend of the Open-Meteo deterministic models Multi-model spread (UKMO, ECMWF IFS, ICON, GFS), ensemble
  * rain heatmap, and Hampstead model accuracy verification use Open-Meteo APIs cached
  * under V5_CACHE_ROOT and scored against station observations (datYYYY.csv).
  */
@@ -511,6 +510,159 @@ class ForecastPage {
 		];
 	}
 
+
+	private static function median(array $a): ?float {
+		$a = array_values(array_filter($a, fn($v) => $v !== null));
+		$n = count($a);
+		if (!$n) return null;
+		sort($a);
+		return ($n % 2) ? (float)$a[intdiv($n, 2)] : ((float)$a[$n / 2 - 1] + (float)$a[$n / 2]) / 2;
+	}
+
+	/** WMO weather code -> coarse kind. */
+	private static function codeKind($code): string {
+		if ($code === null || !is_numeric($code)) return '';
+		$c = (int)$code;
+		if (in_array($c, [95, 96, 99], true)) return 'thunder';
+		if (in_array($c, [56, 57, 66, 67], true)) return 'sleet';
+		if (in_array($c, [71, 73, 75, 77, 85, 86], true)) return 'snow';
+		if (in_array($c, [51, 53, 55], true)) return 'drizzle';
+		if (in_array($c, [61, 63, 65, 80, 81, 82], true)) return 'rain';
+		if (in_array($c, [45, 48], true)) return 'fog';
+		return 'dry';
+	}
+
+	/**
+	 * Blend the four deterministic Open-Meteo models hour by hour.
+	 * Mean for temperature, dew point, cloud, wind and gusts; median for precipitation
+	 * (robust to one model being much wetter or drier). Models are blended over
+	 * whichever of them still have data at that hour.
+	 */
+	private static function buildBlend(?array $liveFc): ?array {
+		if (!$liveFc || empty($liveFc['hourly']['time'])) return null;
+		$H = $liveFc['hourly'];
+		$tz = new DateTimeZone('Europe/London');
+		$hours = [];
+		foreach ($H['time'] as $i => $iso) {
+			$ts = (new DateTime($iso, $tz))->getTimestamp();
+			$row = ['ts' => $ts, 'm' => []];
+			$vals = ['t' => [], 'd' => [], 'p' => [], 'c' => [], 'w' => [], 'g' => []];
+			$wet = 0; $codeN = 0; $kinds = [];
+			foreach (array_keys(self::MODELS) as $m) {
+				$get = function (string $v) use ($H, $m, $i) {
+					$x = $H[$v . '_' . $m][$i] ?? null;
+					return is_numeric($x) ? (float)$x : null;
+				};
+				$t = $get('temperature_2m');
+				$p = $get('precipitation');
+				if ($p !== null && $p < 0) $p = 0.0;
+				$code = $H['weather_code_' . $m][$i] ?? null;
+				if ($t !== null) $vals['t'][] = $t;
+				if ($get('dew_point_2m') !== null) $vals['d'][] = $get('dew_point_2m');
+				if ($p !== null) { $vals['p'][] = $p; if ($p >= 0.1) $wet++; }
+				if ($get('cloud_cover') !== null) $vals['c'][] = $get('cloud_cover');
+				if ($get('wind_speed_10m') !== null) $vals['w'][] = $get('wind_speed_10m');
+				if ($get('wind_gusts_10m') !== null) $vals['g'][] = $get('wind_gusts_10m');
+				if ($code !== null && is_numeric($code)) { $codeN++; $kinds[] = self::codeKind($code); }
+				$row['m'][$m] = ['p' => $p, 't' => $t];
+			}
+			if (!$vals['t']) continue;
+			$row['t'] = self::mean($vals['t']);
+			$row['dew'] = self::mean($vals['d']);
+			$row['p'] = self::median($vals['p']);
+			$row['c'] = self::mean($vals['c']);
+			$row['w'] = self::mean($vals['w']);
+			$row['g'] = self::mean($vals['g']);
+			$row['n'] = count($vals['t']);
+			$row['pn'] = count($vals['p']);
+			$row['wet'] = $wet;
+			$row['pop'] = count($vals['p']) ? (int)round(100 * $wet / count($vals['p'])) : null;
+			$row['kinds'] = $kinds;
+			$row['codeN'] = $codeN;
+			$hours[$ts] = $row;
+		}
+		ksort($hours);
+		return $hours ? ['hours' => $hours, 'fetched' => (int)($liveFc['_fetched'] ?? 0), 'stale' => !empty($liveFc['_stale'])] : null;
+	}
+
+	/** Condition for a time window from blended values and model weather codes. */
+	private static function blendCondition(array $rows, float $precip, ?float $temp, ?float $cloud, bool $daytime = true): array {
+		$kinds = [];
+		foreach ($rows as $r) foreach ($r['kinds'] as $k) $kinds[] = $k;
+		$cnt = fn(array $ks) => count(array_filter($kinds, fn($k) => in_array($k, $ks, true)));
+		$suffix = '-day'; // only daytime icon variants are vendored
+		if ($precip < 0.1) {
+			$fog = $cnt(['fog']);
+			$coded = count($kinds);
+			if ($coded && $fog * 2 > $coded) return ['Fog', 'fog'];
+			$c = $cloud ?? 50;
+			if ($c < 20) return ['Clear sky', 'clear' . $suffix];
+			if ($c < 50) return ['Mainly clear', 'partly-cloudy' . $suffix];
+			if ($c < 80) return ['Partly cloudy', 'partly-cloudy' . $suffix];
+			if ($c < 95) return ['Cloudy', 'cloudy'];
+			return ['Overcast', 'overcast' . $suffix];
+		}
+		$wetKinds = array_values(array_filter($kinds, fn($k) => in_array($k, ['thunder', 'sleet', 'snow', 'drizzle', 'rain'], true)));
+		$nw = count($wetKinds);
+		$snow = count(array_filter($wetKinds, fn($k) => $k === 'snow'));
+		$sleet = count(array_filter($wetKinds, fn($k) => $k === 'sleet'));
+		$rain = count(array_filter($wetKinds, fn($k) => $k === 'rain' || $k === 'drizzle'));
+		$thunder = count(array_filter($wetKinds, fn($k) => $k === 'thunder'));
+		$t = $temp ?? 5.0;
+		if ($nw && $thunder * 2 > $nw) {
+			return ['Thunderstorm', 'thunderstorms' . $suffix . '-rain'];
+		}
+		// Baseline from blended temperature, overridden only by a strict majority of wet model codes.
+		if ($t <= 0.5) $type = 'snow';
+		elseif ($t <= 2.0) $type = 'sleet';
+		else $type = 'rain';
+		if ($nw >= 2) {
+			if ($snow * 2 > $nw && $t <= 2.5) $type = 'snow';
+			elseif ($rain * 2 > $nw && $t >= 0.8) $type = 'rain';
+			elseif ($sleet * 2 > $nw) $type = 'sleet';
+			elseif (($snow + $sleet) * 2 > $nw && $rain > 0 && $t <= 3.0) $type = 'sleet';
+			// Split vote between snow and rain codes in the marginal 0.5-3.5 °C band: call it sleet.
+			elseif ($snow >= 2 && $rain >= 1 && $t > 0.5 && $t <= 3.5) $type = 'sleet';
+		}
+		if ($type === 'snow') {
+			return [$precip >= 4 ? 'Snow' : 'Light snow', 'snow'];
+		}
+		if ($type === 'sleet') {
+			return [$precip >= 4 ? 'Sleet' : 'Light sleet', 'partly-cloudy-day-sleet'];
+		}
+		$drizzle = count(array_filter($wetKinds, fn($k) => $k === 'drizzle'));
+		if ($precip >= 4) return ['Heavy rain', 'rain'];
+		if ($precip < 1.0 || ($nw && $drizzle * 2 > $nw && $precip < 2.0)) return ['Light rain', 'partly-cloudy-day-rain'];
+		return ['Rain', 'rain'];
+	}
+
+	private static function iconUrl(string $name): string {
+		return self::basePrefix() . '/vendor/meteocons/fill/' . $name . '.svg';
+	}
+
+	/** Small rain-spread visual: one mini bar per model, black tick at the blend. */
+	private static function rainBars(array $byModel, ?float $blend): string {
+		$vals = array_filter($byModel, fn($v) => $v !== null);
+		if (!$vals) return '<span class="wx5-rb-none">&ndash;</span>';
+		$max = max(max($vals), $blend ?? 0, 1.0);
+		$title = [];
+		$html = '<span class="wx5-rb" role="img" aria-label="Rain by model">';
+		foreach (self::MODELS as $m => $meta) {
+			$v = $byModel[$m] ?? null;
+			$title[] = $meta['name'] . ' ' . ($v === null ? 'n/a' : number_format($v, 1) . ' mm');
+			$h = $v === null ? 0 : max(2, (int)round(100 * $v / $max));
+			if ($v !== null && $v < 0.05) $h = 2;
+			$html .= '<i style="height:' . $h . '%;background:' . $meta['color'] . ($v === null ? ';opacity:.2' : '') . '"></i>';
+		}
+		if ($blend !== null) {
+			$html .= '<b style="bottom:' . (int)round(100 * $blend / $max) . '%"></b>';
+		}
+		$html .= '</span>';
+		$lo = min($vals); $hi = max($vals);
+		$range = ($hi < 0.05) ? 'dry' : (number_format($lo, 1) . '&ndash;' . number_format($hi, 1));
+		return '<span class="wx5-rb-wrap" title="' . self::h(implode(', ', $title)) . ($blend !== null ? '; blend ' . number_format($blend, 1) . ' mm' : '') . '">' . $html . '<small>' . $range . '</small></span>';
+	}
+
 	private static function quantile(array $sorted, float $q): ?float {
 		$n = count($sorted);
 		if ($n === 0) return null;
@@ -570,9 +722,7 @@ class ForecastPage {
 	public static function render(): void {
 		$tz = new DateTimeZone('Europe/London');
 
-		// 1. Headline forecast directly from the main site's Forecast class (Yr.no / MET Norway).
-		$headSeries = Forecast::meteogramSeries();
-		$rawPeriods = Forecast::threeHourPeriods();
+		// 1. Headline forecast is built below from the Open-Meteo model blend.
 
 		// 2. Open-Meteo comparison models & ensemble (cached in V5_CACHE_ROOT with lock).
 		[$liveFc, $ensRaw] = self::loadComparisonForecasts();
@@ -786,178 +936,193 @@ class ForecastPage {
 			}
 		}
 
-		// Normalise 3-hour periods from Forecast::threeHourPeriods()
-		$normPeriods = [];
-		foreach ($rawPeriods as $p) {
-			if (empty($p['t'])) continue;
-			$ts = intdiv((int)$p['t'], 1000);
-			$desc = (string)($p['desc'] ?? '');
-			$icon = self::meteocon((string)($p['icon'] ?? 'cloudy'), $desc);
-			$tmax = $p['tmax'] ?? $p['temp'] ?? null;
-			$tmin = $p['tmin'] ?? $p['temp'] ?? null;
-			$hi = ($tmax !== null) ? Wx::conv($tmax, Wx::Temperature, false, false, -1) : '—';
-			$lo = ($tmin !== null) ? Wx::conv($tmin, Wx::Temperature, false, false, -1) : '—';
-			$precip = $p['precip'] ?? null;
-			$rain = ($precip !== null && (float)$precip > 0) ? Wx::conv($precip, Wx::Rain, true) : '—';
-			$normPeriods[] = [
-				'ts'   => $ts,
-				'desc' => $desc,
-				'icon' => $icon,
-				'hi'   => $hi,
-				'lo'   => $lo,
-				'rain' => $rain,
-			];
-		}
-
-		// Build unified headline daily + 3-hour rows from the same $headSeries
+		// Headline: blend of the four Open-Meteo deterministic models (no Yr.no).
+		$blend = self::buildBlend($liveFc);
 		$origMgSeries = null;
-		if (is_array($headSeries) && !empty($headSeries['temp'])) {
+		$horizonNote = '';
+		$blendModelsNote = '';
+		if ($blend) {
+			$hours = $blend['hours'];
+			$todayStart = (new DateTime($today . ' 00:00:00', $tz))->getTimestamp();
 			$tomorrow = (new DateTime($today . ' 12:00:00', $tz))->modify('+1 day')->format('Y-m-d');
 
-			// Open-Meteo fallback has no daily summaries: derive them from the same series
-			if (empty($headSeries['daily'])) {
-				$byDay = [];
-				foreach ($headSeries['temp'] as $p) {
-					if (is_array($p) && isset($p[0], $p[1])) {
-						$byDay[date('Y-m-d', intdiv((int)$p[0], 1000))][] = (float)$p[1];
-					}
-				}
-				$generated = [];
-				foreach ($byDay as $ymd => $temps) {
-					$ds = new DateTime($ymd . ' 00:00:00', $tz);
-					$de = (clone $ds)->modify('+1 day');
-					$a = $ds->getTimestamp(); $b = $de->getTimestamp();
-					$cond = self::conditionAt($headSeries, $a + 6 * 3600, min($b, $a + 18 * 3600));
-					$rain = array_sum(array_merge(self::vals($headSeries, 'precip', $a, $b), self::vals($headSeries, 'precip6h', $a, $b)));
-					$ws = self::vals($headSeries, 'wind', $a, $b);
-					$gs = self::vals($headSeries, 'gust', $a, $b);
-					$hi = self::tempText(max($temps)); $lo = self::tempText(min($temps));
-					$icon = $cond['icon'];
-					if ($icon !== '' && preg_match('#/static-images/([^/]+)_lg.png$#', $icon, $im)) {
-						$icon = self::meteocon($im[1], html_entity_decode($cond['desc'], ENT_QUOTES | ENT_HTML5, 'UTF-8'));
-					}
-					$generated[] = [
-						't' => intdiv($a + $b, 2) * 1000, 'start' => $a * 1000, 'end' => $b * 1000,
-						'label' => $ds->format('D j M'), 'dateLabel' => $ds->format('D j'),
-						'desc' => $cond['desc'], 'hi' => $hi, 'lo' => $lo,
-						'hiLo' => '<span class="fc-mg-hi">' . self::h($hi) . '°</span><span class="fc-mg-lo">' . self::h($lo) . '°</span>',
-						'precip' => $rain > 0 ? number_format($rain, 1) . ' mm' : '—',
-						'wind' => $ws ? self::tempText(self::mean($ws)) . ' mph' : '—',
-						'gust' => $gs ? 'gust ' . self::tempText(max($gs)) . ' mph' : '',
-						'icon' => $icon, 'iconKey' => basename($icon, '.svg'), 'alerts' => [],
-					];
-				}
-				$headSeries['daily'] = $generated;
+			$series = [
+				'updated' => $blend['fetched'] ?: time(),
+				'source' => 'blend',
+				'units' => ['temp' => '°C', 'precip' => 'mm', 'wind' => 'mph', 'pop' => '%', 'cloud' => '%'],
+				'colors' => [
+					'temp' => '#d34f00', 'dew' => '#0b8043', 'precip' => '#2554c7',
+					'pop' => 'rgba(37,84,199,0.28)', 'cloud' => '#5a7a9a', 'wind' => '#c01717', 'gust' => '#c23b86',
+				],
+				'temp' => [], 'dew' => [], 'tempRange' => [], 'precip' => [], 'precip6h' => [],
+				'pop' => [], 'cloud' => [], 'wind' => [], 'gust' => [], 'icons' => [], 'daily' => [],
+				'popSource' => 'blend', 'gustSource' => 'blend',
+			];
+			$minN = 4;
+			$dropAt = null;
+			foreach ($hours as $ts => $r) {
+				if ($ts < $todayStart) continue;
+				$ms = $ts * 1000;
+				$series['temp'][] = [$ms, round($r['t'], 1)];
+				if ($r['dew'] !== null) $series['dew'][] = [$ms, round($r['dew'], 1)];
+				if ($r['p'] !== null && $r['p'] > 0) $series['precip'][] = [$ms + 30 * 60 * 1000, round($r['p'], 2)];
+				if ($r['pop'] !== null) $series['pop'][] = [$ms, $r['pop']];
+				if ($r['c'] !== null) $series['cloud'][] = [$ms, round($r['c'])];
+				if ($r['w'] !== null) $series['wind'][] = [$ms, round($r['w'], 1)];
+				if ($r['g'] !== null) $series['gust'][] = [$ms, round($r['g'], 1)];
+				if ($r['n'] < $minN) { $minN = $r['n']; if ($dropAt === null) $dropAt = $ts; }
 			}
 
-			$headDays = [];
-			$headIcons = [];
-			foreach ($headSeries['daily'] as $d) {
-				if (empty($d['start']) || empty($d['end'])) continue;
-				$a = intdiv((int)$d['start'], 1000);
-				$b = intdiv((int)$d['end'], 1000);
-				$ymd = (new DateTime('@' . $a))->setTimezone($tz)->format('Y-m-d');
-				if ($ymd < $today) continue;
-				$d['label'] = $ymd === $today ? 'Today' : ($ymd === $tomorrow ? 'Tomorrow' : date('D j M', $a + 43200));
-				$desc = html_entity_decode((string)($d['desc'] ?? ''), ENT_QUOTES | ENT_HTML5, 'UTF-8');
-				$icon = (string)($d['icon'] ?? '');
-				if (strpos($icon, '/vendor/') === 0) $icon = self::basePrefix() . $icon;
-				$d['icon'] = $icon;
-
-				foreach (($d['alerts'] ?? []) as $ai => $alert) {
-					if (($alert['code'] ?? '') !== 'snow') continue;
-					$winter = [$desc];
-					foreach ($normPeriods as $p) {
-						if ((int)$p['ts'] >= $a && (int)$p['ts'] < $b) $winter[] = (string)$p['desc'];
+			// Daily summaries from the same blended hours (London midnight to midnight).
+			$byDay = [];
+			foreach ($hours as $ts => $r) {
+				if ($ts < $todayStart) continue;
+				$byDay[date('Y-m-d', $ts)][] = $r;
+			}
+			$daily = [];
+			$range = [];
+			foreach ($byDay as $ymd => $rows) {
+				$ds = new DateTime($ymd . ' 00:00:00', $tz);
+				$de = (clone $ds)->modify('+1 day');
+				$a = $ds->getTimestamp(); $b = $de->getTimestamp();
+				$temps = array_map(fn($r) => $r['t'], $rows);
+				$precip = array_sum(array_map(fn($r) => $r['p'] ?? 0, $rows));
+				$dayA = $a + 6 * 3600; $dayB = min($b, $a + 18 * 3600);
+				$dayRows = array_values(array_filter($rows, fn($r) => $r['ts'] >= $dayA && $r['ts'] < $dayB));
+				if (!$dayRows) $dayRows = $rows;
+				$dayPrecip = array_sum(array_map(fn($r) => $r['p'] ?? 0, $dayRows));
+				$dayTemps = array_map(fn($r) => $r['t'], $dayRows);
+				$clouds = array_filter(array_map(fn($r) => $r['c'], $dayRows), fn($v) => $v !== null);
+				// Daytime conditions, unless the day is wet overall but dry in daytime: then use the wettest 3 hours.
+				$condPrecip = $dayPrecip;
+				$condRows = $dayRows;
+				if ($precip >= 0.2 && $dayPrecip < 0.1) {
+					$best = null; $bestSum = 0;
+					for ($s = $a; $s < $b; $s = self::nextSlot($s)) {
+						$e = self::nextSlot($s);
+						$sr = array_values(array_filter($rows, fn($r) => $r['ts'] >= $s && $r['ts'] < $e));
+						$sum = array_sum(array_map(fn($r) => $r['p'] ?? 0, $sr));
+						if ($sum > $bestSum) { $bestSum = $sum; $best = $sr; }
 					}
-					$blob = strtolower(implode(' ', $winter));
-					$hasSnow = strpos($blob, 'snow') !== false;
-					$hasSleet = strpos($blob, 'sleet') !== false;
-					if ($hasSleet && !$hasSnow) {
-						$d['alerts'][$ai]['label'] = 'Sleet';
-						$d['alerts'][$ai]['detail'] = 'Sleet forecast';
-					} elseif (!$hasSnow) {
-						$d['alerts'][$ai]['label'] = 'Snow/sleet';
-					} elseif ($hasSleet) {
-						$d['alerts'][$ai]['label'] = 'Snow/sleet';
-					}
+					if ($best) { $condRows = $best; $condPrecip = $bestSum; $dayTemps = array_map(fn($r) => $r['t'], $best); }
 				}
+				[$desc, $iconName] = self::blendCondition($condRows, $condPrecip, self::mean($dayTemps), $clouds ? self::mean($clouds) : null, true);
+				$ws = array_filter(array_map(fn($r) => $r['w'], $rows), fn($v) => $v !== null);
+				$gs = array_filter(array_map(fn($r) => $r['g'], $rows), fn($v) => $v !== null);
+				$windMean = $ws ? self::mean($ws) : null;
+				$gustMax = $gs ? max($gs) : null;
+				$hiV = max($temps); $loV = min($temps);
+				$hi = (string)(int)round($hiV); $lo = (string)(int)round($loV);
+				$alerts = [];
+				$windBits = [];
+				if ($windMean !== null && $windMean > 20) $windBits[] = 'sustained ' . (int)round($windMean) . ' mph';
+				if ($gustMax !== null && $gustMax > 40) $windBits[] = 'gusts ' . (int)round($gustMax) . ' mph';
+				if ($windBits) $alerts[] = ['code' => 'wind', 'label' => 'Strong wind', 'detail' => ucfirst(implode(', ', $windBits))];
+				if ($precip > 15) $alerts[] = ['code' => 'rain', 'label' => 'Heavy rain', 'detail' => number_format($precip, 0) . ' mm'];
+				$snowHours = 0; $sleetHours = 0;
+				foreach ($rows as $r) {
+					if (($r['p'] ?? 0) < 0.1) continue;
+					[$hd] = self::blendCondition([$r], (float)$r['p'], $r['t'], $r['c'], true);
+					if (stripos($hd, 'snow') !== false) $snowHours++;
+					elseif (stripos($hd, 'sleet') !== false) $sleetHours++;
+				}
+				if (($snowHours || $sleetHours) && stripos($desc, 'rain') !== false && stripos($desc, 'thunder') === false) {
+					$desc = ($snowHours && !$sleetHours) ? 'Rain/snow' : 'Rain/sleet';
+					$iconName = 'partly-cloudy-day-sleet';
+				}
+				if ($snowHours || $sleetHours) {
+					if ($snowHours && $sleetHours) $alerts[] = ['code' => 'snow', 'label' => 'Snow/sleet', 'detail' => 'Snow and sleet forecast'];
+					elseif ($sleetHours) $alerts[] = ['code' => 'snow', 'label' => 'Sleet', 'detail' => 'Sleet forecast'];
+					else $alerts[] = ['code' => 'snow', 'label' => 'Snow', 'detail' => 'Snow forecast'];
+				}
+				if ($loV < 0) $alerts[] = ['code' => 'frost', 'label' => 'Frost', 'detail' => 'Min ' . $lo . '°C'];
+				if ($hiV > 30) $alerts[] = ['code' => 'heat', 'label' => 'Heat', 'detail' => 'Max ' . $hi . '°C'];
 
-				$headDays[] = $d;
-				if ($icon !== '') {
-					$headIcons[] = ['t' => $d['t'], 'start' => $d['start'], 'end' => $d['end'], 'icon' => $icon, 'desc' => (string)($d['desc'] ?? ''), 'step' => 24];
+				$icon = self::iconUrl($iconName);
+				$label = $ymd === $today ? 'Today' : ($ymd === $tomorrow ? 'Tomorrow' : $ds->format('D j M'));
+				$nModels = min(array_map(fn($r) => $r['n'], $rows));
+				$d = [
+					't' => intdiv($a + $b, 2) * 1000, 'start' => $a * 1000, 'end' => $b * 1000,
+					'label' => $label, 'dateLabel' => $ds->format('D j'),
+					'desc' => $desc, 'hi' => $hi, 'lo' => $lo,
+					'hiLo' => '<span class="fc-mg-hi">' . $hi . '°</span><span class="fc-mg-lo">' . $lo . '°</span>',
+					'precip' => $precip >= 0.05 ? number_format($precip, 1) . ' mm' : '—',
+					'wind' => $windMean !== null ? (int)round($windMean) . ' mph' : '—',
+					'gust' => $gustMax !== null ? 'gust ' . (int)round($gustMax) . ' mph' : '',
+					'icon' => $icon, 'iconKey' => $iconName, 'alerts' => $alerts,
+				];
+				$daily[] = $d;
+				$series['icons'][] = ['t' => $d['t'], 'start' => $d['start'], 'end' => $d['end'], 'icon' => $icon, 'desc' => $desc, 'step' => 24];
+				if ($range) $range[] = null;
+				$range[] = [$a * 1000, round($loV, 1), round($hiV, 1)];
+				$range[] = [($b - 1) * 1000, round($loV, 1), round($hiV, 1)];
+
+				$modelRain = [];
+				foreach (array_keys(self::MODELS) as $m) {
+					$sum = null;
+					foreach ($rows as $r) {
+						$p = $r['m'][$m]['p'] ?? null;
+						if ($p !== null) $sum = ($sum ?? 0) + $p;
+					}
+					$modelRain[$m] = $sum;
 				}
-				$pops = self::vals($headSeries, 'pop', $a, $b);
-				$gs = self::vals($headSeries, 'gust', $a, $b);
-				$gustText = trim(preg_replace('/^gusts*/i', '', (string)($d['gust'] ?? '')) ?? '');
-				if ($gustText === '' && $gs) $gustText = self::tempText(max($gs)) . ' mph';
 				$sp = $spreadDaily[$ymd] ?? null;
 				$daily10d[] = [
-					'ymd'   => $ymd,
-					'label' => $d['label'],
-					'desc'  => $desc !== '' ? $desc : '—',
-					'icon'  => $icon,
-					'hi'    => (string)($d['hi'] ?? '—'),
-					'lo'    => (string)($d['lo'] ?? '—'),
-					'rain'  => (string)($d['precip'] ?? '—'),
-					'gust'  => $gustText,
-					'pop'   => $pops ? (int)round(max($pops)) : null,
+					'ymd' => $ymd, 'label' => $label, 'desc' => $desc, 'icon' => $icon,
+					'hi' => $hi, 'lo' => $lo,
+					'rain' => $d['precip'], 'rainVal' => $precip,
+					'gust' => $gustMax !== null ? (int)round($gustMax) . ' mph' : '',
 					'txSpr' => $sp['spread'] ?? null,
-					'wetM'  => $sp['wet'] ?? 0,
-					'totM'  => $sp['total'] ?? 0,
+					'modelRain' => $modelRain,
+					'nModels' => $nModels,
 				];
 			}
-			$headSeries['daily'] = $headDays;
-			if ($headIcons) $headSeries['icons'] = $headIcons;
+			$series['daily'] = $daily;
+			$series['tempRange'] = $range;
 
+			// 3-hourly periods for the next 36 hours, from the same blended hours.
 			$nowTs = time();
-			if (!$normPeriods) {
-				$slot = self::slot($nowTs);
-				for (; $slot < $nowTs + 36 * 3600; $slot = self::nextSlot($slot)) {
-					$next = self::nextSlot($slot);
-					$ts = self::vals($headSeries, 'temp', $slot, $next);
-					if (!$ts) continue;
-					$cond = self::conditionAt($headSeries, $slot, $next);
-					$rain = array_sum(array_merge(self::vals($headSeries, 'precip', $slot, $next), self::vals($headSeries, 'precip6h', $slot, $next)));
-					$icon = $cond['icon'];
-					if (preg_match('#/static-images/([^/]+)_lg.png$#', $icon, $im)) {
-						$icon = self::meteocon($im[1], html_entity_decode($cond['desc'], ENT_QUOTES | ENT_HTML5, 'UTF-8'));
+			$slot = self::slot($nowTs);
+			for (; $slot < $nowTs + 36 * 3600; $slot = self::nextSlot($slot)) {
+				$next = self::nextSlot($slot);
+				$rows = array_values(array_filter($hours, fn($r) => $r['ts'] >= $slot && $r['ts'] < $next));
+				if (!$rows) continue;
+				$temps = array_map(fn($r) => $r['t'], $rows);
+				$precip = array_sum(array_map(fn($r) => $r['p'] ?? 0, $rows));
+				$clouds = array_filter(array_map(fn($r) => $r['c'], $rows), fn($v) => $v !== null);
+				$mid = intdiv($slot + $next, 2);
+				$daytime = ((int)date('G', $mid)) >= 7 && ((int)date('G', $mid)) < 17;
+				[$desc, $iconName] = self::blendCondition($rows, $precip, self::mean($temps), $clouds ? self::mean($clouds) : null, $daytime);
+				$ws = array_filter(array_map(fn($r) => $r['w'], $rows), fn($v) => $v !== null);
+				$gs = array_filter(array_map(fn($r) => $r['g'], $rows), fn($v) => $v !== null);
+				$pops = array_filter(array_map(fn($r) => $r['pop'], $rows), fn($v) => $v !== null);
+				$modelRain = [];
+				foreach (array_keys(self::MODELS) as $m) {
+					$sum = null;
+					foreach ($rows as $r) {
+						$p = $r['m'][$m]['p'] ?? null;
+						if ($p !== null) $sum = ($sum ?? 0) + $p;
 					}
-					$normPeriods[] = [
-						'ts'   => $slot,
-						'desc' => html_entity_decode($cond['desc'], ENT_QUOTES | ENT_HTML5, 'UTF-8'),
-						'icon' => $icon,
-						'hi'   => self::tempText(max($ts)),
-						'lo'   => self::tempText(min($ts)),
-						'rain' => $rain > 0 ? number_format($rain, 1) . ' mm' : '—',
-					];
+					$modelRain[$m] = $sum;
 				}
-			}
-			foreach ($normPeriods as $p) {
-				$a = (int)$p['ts']; $b = self::nextSlot($a);
-				if ($b <= $nowTs || $a >= $nowTs + 36 * 3600) continue;
-				$fa = max($a, $nowTs - ($nowTs % 3600));
-				$pops = self::vals($headSeries, 'pop', $fa, $b);
-				$ws = self::vals($headSeries, 'wind', $fa, $b);
-				$gs = self::vals($headSeries, 'gust', $fa, $b);
 				$periods3h[] = [
-					'ts'     => $a,
-					'label'  => date('D H:i', $a),
-					'desc'   => $p['desc'] !== '' ? $p['desc'] : '—',
-					'icon'   => $p['icon'],
-					'hi'     => (string)$p['hi'],
-					'lo'     => (string)$p['lo'],
-					'rain'   => (string)$p['rain'],
-					'spread' => !empty($spread3h[$a]) ? round((float)self::mean($spread3h[$a]), 2) : null,
-					'pop'    => $pops ? (int)round(max($pops)) : null,
-					'wind'   => $ws ? (int)round((float)self::mean($ws)) : null,
-					'gust'   => $gs ? (int)round(max($gs)) : null,
+					'ts' => $slot, 'label' => date('D H:i', $slot),
+					'desc' => $desc, 'icon' => self::iconUrl($iconName),
+					'hi' => (string)(int)round(max($temps)), 'lo' => (string)(int)round(min($temps)),
+					'rain' => $precip >= 0.05 ? number_format($precip, 1) . ' mm' : '—',
+					'rainVal' => $precip,
+					'spread' => !empty($spread3h[$slot]) ? round((float)self::mean($spread3h[$slot]), 2) : null,
+					'pop' => $pops ? (int)round(max($pops)) : null,
+					'wind' => $ws ? (int)round((float)self::mean($ws)) : null,
+					'gust' => $gs ? (int)round(max($gs)) : null,
+					'modelRain' => $modelRain,
 				];
 			}
-			if (!empty($headSeries['updated'])) {
-				$fcUpdatedStr = date('H:i T, j M', (int)$headSeries['updated']);
+			if ($blend['fetched']) $fcUpdatedStr = date('H:i T, j M', $blend['fetched']);
+			if ($dropAt !== null) {
+				$horizonNote = 'From ' . date('D j M, H:i', $dropAt) . ' only ' . $minN . ' of the 4 models still reach that far ahead, so the blend uses those.';
 			}
-			$origMgSeries = $headSeries;
+			$origMgSeries = $series;
 		}
 
 		// Per-model hourly series for the Model spread section
@@ -994,7 +1159,7 @@ class ForecastPage {
 		$ensFetchedStr = !empty($ensRaw['fetched'])
 			? date('H:i T, j M', (int)$ensRaw['fetched']) . (!empty($ensRaw['_stale']) ? ' (cached)' : '')
 			: '';
-		$headlineName = (($origMgSeries['source'] ?? 'yr') === 'yr') ? 'Yr.no / MET Norway' : 'Open-Meteo';
+		$headlineName = 'model blend (UKMO, ECMWF IFS, ICON, GFS)';
 		$spreadFetchedStr = !empty($liveFc['_fetched'])
 			? date('H:i T, j M', (int)$liveFc['_fetched']) . (!empty($liveFc['_stale']) ? ' (cached; refresh failed)' : '')
 			: '';
@@ -1047,10 +1212,8 @@ class ForecastPage {
 			</div>
 		</div>
 		<?php
-		$mgNote = 'Headline forecast for the meteogram and both forecast tables: <b>' . self::h($headlineName) . '</b>.';
-		if ($origMgSeries && ($origMgSeries['source'] ?? 'yr') === 'yr') {
-			$mgNote .= ' Precipitation chance and gusts: Open-Meteo.';
-		}
+		$mgNote = 'Headline forecast for the meteogram and both forecast tables: <b>our blend of four models</b> (UKMO, ECMWF IFS, ICON and GFS, via Open-Meteo).';
+		if ($horizonNote !== '') $mgNote .= ' ' . self::h($horizonNote);
 		if ($fcUpdatedStr !== '') $mgNote .= ' Forecast updated ' . self::h($fcUpdatedStr) . '.';
 		?>
 		<p class="hm-break-note"><?php echo $mgNote; ?> Use <b>48hr</b>, <b>5d</b> or <b>10d</b> to change the range shown.</p>
@@ -1073,9 +1236,9 @@ class ForecastPage {
 		</div>
 
 		<p class="wx5-note-muted" style="margin:0 0 10px">
-			<b>Headline: <?= self::h($headlineName) ?>.</b> All times are London time; days run from midnight to midnight.
+			<b>Headline: <?= self::h($headlineName) ?>.</b> Temperature, dew point, cloud, wind and gusts are the mean of the available models; rain is their median. All times are London time; days run from midnight to midnight.
 			The daily outlook and meteogram show each day's representative conditions; the 3-hour table shows how conditions change within the day.
-			Spread and wet-model columns compare four separate Open-Meteo models (UKMO, ECMWF IFS, ICON and GFS). <?= $daily10d ? 'Daily forecast available for ' . count($daily10d) . ' days, matching the meteogram.' : '' ?>
+			The rain spread bars show each model's rainfall for that row (colours as in the legend below the tables); the black tick marks the blend.<?= $horizonNote !== '' ? ' ' . self::h($horizonNote) : '' ?> <?= $daily10d ? 'Daily forecast available for ' . count($daily10d) . ' days, matching the meteogram.' : '' ?>
 			<?= $fcUpdatedStr !== '' ? 'Forecast updated ' . self::h($fcUpdatedStr) . '.' : '' ?>
 		</p>
 		<div class="wx5-pane active" id="fc-3h">
@@ -1087,7 +1250,8 @@ class ForecastPage {
 							<th>Conditions</th>
 							<th class="num">Temp</th>
 							<th class="num" title="Spread among UKMO, ECMWF IFS, ICON and GFS from Open-Meteo">4-model spread</th>
-							<th class="num">Rain (POP)</th>
+							<th class="num">Rain (chance)</th>
+							<th>Rain spread by model</th>
 							<th class="num">Wind / Gust</th>
 						</tr>
 					</thead>
@@ -1101,6 +1265,7 @@ class ForecastPage {
 							<td class="num"><b><?= self::h($p['hi']) ?>&deg;</b> / <?= self::h($p['lo']) ?>&deg;C</td>
 							<td class="num"><?= $p['spread'] !== null ? '<span class="wx5-spr ' . $sprCls . '">&plusmn;' . number_format($p['spread'], 1) . '&deg;C</span>' : '&ndash;' ?></td>
 							<td class="num"><?= $p['rain'] !== '—' && $p['rain'] !== '' ? ('<b>' . self::h($p['rain']) . '</b>') : '&mdash;' ?><?= $p['pop'] !== null ? (' <small style="color:#556">(' . $p['pop'] . '%)</small>') : '' ?></td>
+							<td><?= self::rainBars($p['modelRain'] ?? [], $p['rainVal'] ?? null) ?></td>
 							<td class="num"><?= $p['wind'] !== null ? ((int)$p['wind'] . ' / ' . ($p['gust'] !== null ? (int)$p['gust'] : '&ndash;') . ' mph') : '&mdash;' ?></td>
 						</tr>
 					<?php endforeach; ?>
@@ -1119,7 +1284,8 @@ class ForecastPage {
 							<th>Conditions</th>
 							<th class="num">High / Low</th>
 							<th class="num" title="Spread of daily highs among UKMO, ECMWF IFS, ICON and GFS from Open-Meteo">4-model high spread</th>
-							<th class="num" title="Rain is the headline forecast. In brackets: how many of the four Open-Meteo comparison models forecast at least 0.2 mm.">Rain (4-model wet count)</th>
+							<th class="num">Rain</th>
+							<th>Rain spread by model</th>
 							<th class="num">Max gust</th>
 						</tr>
 					</thead>
@@ -1132,7 +1298,8 @@ class ForecastPage {
 							<td class="wx5-cond"><?php if ($d['icon'] !== ''): ?><img class="wx5-fc-icon" src="<?= self::h($d['icon']) ?>" alt="" width="28" height="28"><?php endif; ?><?= self::h($d['desc']) ?></td>
 							<td class="num"><b><?= self::h($d['hi']) ?>&deg;</b> / <?= self::h($d['lo']) ?>&deg;C</td>
 							<td class="num"><?= $d['txSpr'] !== null ? '<span class="wx5-spr ' . $sprCls . '">&plusmn;' . number_format($d['txSpr'], 1) . '&deg;C</span>' : '&ndash;' ?></td>
-							<td class="num"><?= $d['rain'] !== '—' && $d['rain'] !== '' ? ('<b>' . self::h($d['rain']) . '</b>') : '&mdash;' ?><?= $d['totM'] ? (' <small style="color:#556">(' . $d['wetM'] . '/' . $d['totM'] . ' wet)</small>') : '' ?></td>
+							<td class="num"><?= $d['rain'] !== '—' && $d['rain'] !== '' ? ('<b>' . self::h($d['rain']) . '</b>') : '&mdash;' ?></td>
+							<td><?= self::rainBars($d['modelRain'] ?? [], $d['rainVal'] ?? null) ?></td>
 							<td class="num"><?= $d['gust'] !== '' ? self::h($d['gust']) : '&mdash;' ?></td>
 						</tr>
 					<?php endforeach; ?>
@@ -1142,6 +1309,8 @@ class ForecastPage {
 			</div>
 		</div>
 	</div>
+
+	<p class="wx5-rb-legend"><span>Rain spread by model:</span><?php foreach (self::MODELS as $mk => $mm): ?><span><i style="background:<?= $mm['color'] ?>"></i><?= self::h($mm['name']) ?></span><?php endforeach; ?><span><b></b>blend</span><span>Bar height is scaled to the wettest model in that row (at least 1 mm); the figures are the lowest&ndash;highest model totals.</span></p>
 
 	<div class="wx5-card" id="model-spread">
 		<div class="wx5-controls" style="margin-bottom:6px">
@@ -1178,15 +1347,22 @@ class ForecastPage {
 
 		<div class="wx5-controls" style="margin:18px 0 6px">
 			<h3 class="wx5-sub" style="margin:0">Ensemble rain spread: 3-hourly heatmap</h3>
-			<div class="wx5-seg" id="ens-model" role="group" aria-label="Ensemble model">
-				<?php $firstEns = true; foreach ($ensMeta as $em => $mi): ?>
-				<button type="button" data-ens="<?= self::h($em) ?>"<?= $firstEns ? ' class="active"' : '' ?>><?= self::h($mi['name']) ?> <small>(<?= (int)$mi['members'] ?>)</small></button>
-				<?php $firstEns = false; endforeach; ?>
+			<div class="wx5-ens-ctrls">
+				<div class="wx5-seg" id="ens-model" role="group" aria-label="Ensemble model">
+					<?php $firstEns = true; foreach ($ensMeta as $em => $mi): ?>
+					<button type="button" data-ens="<?= self::h($em) ?>"<?= $firstEns ? ' class="active"' : '' ?>><?= self::h($mi['name']) ?> <small>(<?= (int)$mi['members'] ?>)</small></button>
+					<?php $firstEns = false; endforeach; ?>
+					<?php if (count($ensMeta) > 1): ?><button type="button" data-ens="avg">Averaged</button><?php endif; ?>
+				</div>
+				<div class="wx5-seg" id="ens-range" role="group" aria-label="Ensemble range">
+					<button type="button" data-days="5">5 days</button>
+					<button type="button" data-days="10" class="active">10 days</button>
+				</div>
 			</div>
 		</div>
 		<?php if ($ensPayload): ?>
 		<p class="wx5-note-muted" style="margin-top:0;margin-bottom:8px">
-			Each column is a 3-hour slot. Rows show the spread of 3-hourly rainfall across the ensemble members, from the wettest 10% of members (90th percentile) down to the driest 10% (10th percentile), plus the chance that the slot brings at least 0.2&nbsp;mm. Darker blue means more rain; hover or tap a cell for details.
+			Each column is a 3-hour slot. Rows show the spread of 3-hourly rainfall across the ensemble members, from the wettest 10% of members (90th percentile) down to the driest 10% (10th percentile), plus the chance that the slot brings at least 0.2&nbsp;mm. The number in each cell is that row's 3-hour rainfall in mm (&middot; = dry). The outlined <b>Median</b> row is the middle member. <b>Averaged</b> averages these rows across the ensemble models; <b>5 days</b> / <b>10 days</b> changes the range. Darker blue means more rain; hover or tap a cell for details.
 			Comparison only, separate from the headline <?= self::h($headlineName) ?> forecast. Source: Open-Meteo Ensemble API<?= $ensFetchedStr ? ', updated ' . self::h($ensFetchedStr) : '' ?>.
 		</p>
 		<div class="wx5-ens-scroll">
@@ -1737,15 +1913,49 @@ class ForecastPage {
   function rainColor(v){ for (const s of RAIN_SCALE) if (v < s.max) return s.c; return RAIN_SCALE[RAIN_SCALE.length - 1].c; }
   function probColor(p){ const a = Math.max(0, Math.min(100, p)) / 100; return 'rgba(123,63,160,' + (0.06 + 0.84 * a).toFixed(2) + ')'; }
   let ensModel = Object.keys(ENS)[0] || null;
+  let ensDays = 10;
+  const ENS_AVG = (() => {
+    const keys = Object.keys(ENS);
+    if (keys.length < 2) return null;
+    const byTs = new Map();
+    keys.forEach(k => (ENS[k] || []).forEach(r => {
+      if (!byTs.has(r.ts)) byTs.set(r.ts, []);
+      byTs.get(r.ts).push(r);
+    }));
+    const out = [];
+    Array.from(byTs.keys()).sort((a, b) => a - b).forEach(ts => {
+      const rs = byTs.get(ts);
+      if (rs.length < 2) return;
+      const avg = f => rs.reduce((s, r) => s + (r[f] || 0), 0) / rs.length;
+      out.push({ ts: ts, n: rs.reduce((s, r) => s + r.n, 0), models: rs.length,
+        p10: avg('p10'), p25: avg('p25'), p50: avg('p50'), p75: avg('p75'), p90: avg('p90'),
+        mean: avg('mean'), max: Math.max.apply(null, rs.map(r => r.max)),
+        prob: Math.round(avg('prob')), prob1: Math.round(avg('prob1')) });
+    });
+    return out;
+  })();
+  function ensCellText(v){
+    if (v == null || v < 0.05) return '&middot;';
+    if (v < 9.95) return v.toFixed(1);
+    return String(Math.round(v));
+  }
 
   function renderEnsemble(){
     const host = document.getElementById('ens-heat');
     const tip = document.getElementById('ens-tip');
-    if (!host || !ensModel || !ENS[ensModel]) return;
-    const rows = ENS[ensModel];
+    if (!host || !ensModel) return;
+    let rows = ensModel === 'avg' ? ENS_AVG : ENS[ensModel];
+    if (!rows || !rows.length) return;
+    if (ensDays < 10) {
+      const parts = new Intl.DateTimeFormat('en-GB', { timeZone: 'Europe/London', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).formatToParts(new Date(rows[0].ts * 1000));
+      const hh = +parts.find(p => p.type === 'hour').value, mm = +parts.find(p => p.type === 'minute').value;
+      const dayStart = rows[0].ts - ((hh * 60 + mm) % 1440) * 60;
+      rows = rows.filter(r => r.ts < dayStart + ensDays * 86400);
+    }
     host.innerHTML = '';
     const n = rows.length;
     host.style.gridTemplateColumns = '118px repeat(' + n + ', minmax(0, 1fr))';
+    host.style.minWidth = (118 + n * (ensDays < 10 ? 24 : 21)) + 'px';
     const dayOf = ts => londonDayFmt.format(new Date(ts * 1000));
     // day header
     const corner = document.createElement('div'); host.appendChild(corner);
@@ -1767,7 +1977,7 @@ class ForecastPage {
       const h = lonHour(r.ts);
       c.className = 'hr' + (h === 0 ? ' dstart' : '');
       // Columns are narrow over 10 days: label 00 and 12 only, full times are in the tooltip.
-      c.textContent = (h === 0 || h === 12) ? String(h).padStart(2, '0') : '';
+      c.textContent = (ensDays < 10 || h === 0 || h === 12) ? String(h).padStart(2, '0') : '';
       host.appendChild(c);
     });
     const defs = [
@@ -1780,27 +1990,28 @@ class ForecastPage {
     ];
     defs.forEach(([k, label]) => {
       const l = document.createElement('div');
-      l.className = 'lbl';
+      l.className = 'lbl' + (k === 'p50' ? ' med' : '');
       l.innerHTML = label;
       host.appendChild(l);
       rows.forEach(r => {
         const c = document.createElement('div');
         const h = lonHour(r.ts);
-        c.className = 'cell' + (h === 0 ? ' sep' : '');
+        c.className = 'cell' + (h === 0 ? ' sep' : '') + (k === 'p50' ? ' med' : '');
         if (k === 'prob') {
           c.style.background = probColor(r.prob);
           c.style.color = r.prob >= 60 ? '#fff' : '#2a1a38';
-          if (n <= 40 || r.prob >= 10) c.textContent = r.prob;
+          c.innerHTML = r.prob >= 1 ? String(r.prob) : '&middot;';
         } else {
           const v = r[k];
           c.style.background = rainColor(v);
           c.style.color = v >= 4 ? '#fff' : '#123';
+          c.innerHTML = ensCellText(v);
         }
         const show = (ev) => {
           host.querySelectorAll('.cell.hov').forEach(x => x.classList.remove('hov'));
           c.classList.add('hov');
           const hh = lonHour(r.ts);
-          tip.innerHTML = '<b>' + dayOf(r.ts) + ' ' + String(hh).padStart(2, '0') + ':00&ndash;' + String((hh + 3) % 24).padStart(2, '0') + ':00</b> &middot; ' + (ENS_META[ensModel] ? ENS_META[ensModel].name : '') + ', ' + r.n + ' members'
+          tip.innerHTML = '<b>' + dayOf(r.ts) + ' ' + String(hh).padStart(2, '0') + ':00&ndash;' + String((hh + 3) % 24).padStart(2, '0') + ':00</b> &middot; ' + (ensModel === 'avg' ? 'Averaged across ' + r.models + ' ensemble models' : (ENS_META[ensModel] ? ENS_META[ensModel].name : '') + ', ' + r.n + ' members')
             + '<br>90th pct: ' + r.p90.toFixed(1) + ' mm &middot; 75th: ' + r.p75.toFixed(1) + ' mm'
             + '<br>Median: <b>' + r.p50.toFixed(1) + ' mm</b> &middot; mean ' + r.mean.toFixed(1) + ' mm'
             + '<br>25th: ' + r.p25.toFixed(1) + ' mm &middot; 10th pct: ' + r.p10.toFixed(1) + ' mm'
@@ -1833,6 +2044,14 @@ class ForecastPage {
       document.querySelectorAll('#ens-model button').forEach(b => b.classList.remove('active'));
       btn.classList.add('active');
       ensModel = btn.dataset.ens;
+      renderEnsemble();
+    });
+  });
+  document.querySelectorAll('#ens-range button').forEach(btn => {
+    btn.addEventListener('click', () => {
+      document.querySelectorAll('#ens-range button').forEach(b => b.classList.remove('active'));
+      btn.classList.add('active');
+      ensDays = parseInt(btn.dataset.days, 10);
       renderEnsemble();
     });
   });
@@ -2171,6 +2390,21 @@ class ForecastPage {
   .wx5-busts{grid-template-columns:1fr}
   .wx5-card{padding:10px}
 }
+
+.wx5-rb-wrap{display:inline-flex;align-items:center;gap:6px;white-space:nowrap}
+.wx5-rb{position:relative;display:inline-flex;align-items:flex-end;gap:2px;width:46px;height:26px;border-bottom:1px solid #b8c8ba;box-sizing:border-box}
+.wx5-rb i{display:block;flex:1 1 0;border-radius:1px 1px 0 0;min-height:2px}
+.wx5-rb b{position:absolute;left:-2px;right:-2px;height:0;border-top:2px solid #111;margin-bottom:-1px}
+.wx5-rb-wrap small{font-size:11px;color:#445;font-variant-numeric:tabular-nums}
+.wx5-rb-legend{display:flex;flex-wrap:wrap;gap:6px 12px;align-items:center;font:12px system-ui,sans-serif;color:#445;margin:-6px 0 12px}
+.wx5-rb-legend span{display:inline-flex;align-items:center;gap:4px}
+.wx5-rb-legend i{display:inline-block;width:9px;height:12px;border-radius:1px}
+.wx5-rb-legend b{display:inline-block;width:14px;border-top:2px solid #111}
+.wx5-ens-ctrls{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+.wx5-ens .cell{font-size:8.5px;line-height:1}
+.wx5-ens .lbl.med{font-weight:700;color:#0b3d91;border-top:2px solid #0b3d91;border-bottom:2px solid #0b3d91}
+.wx5-ens .cell.med{border-top:2px solid #0b3d91;border-bottom:2px solid #0b3d91;font-weight:700;height:24px;box-sizing:border-box}
+.wx5-ens .cell.med.sep{border-left:2px solid #0b3d91}
 </style>
 <?php
 	}
