@@ -62,6 +62,16 @@ class circularBuffer {
 
 }
 
+/**
+ * Rainfall (from per-year day-of-year arrays, indexed from 0) for the day containing $ts.
+ * Looks the day up in its own year, so windows that reach back into December still work in January.
+ */
+function nw3_rain_on_day($rain2, $ts) {
+	$y = (int)date('Y', $ts);
+	$z = (int)date('z', $ts);
+	return (isset($rain2[$y][$z]) && nw3_is_numeric($rain2[$y][$z])) ? $rain2[$y][$z] : 0;
+}
+
 #######################  RAINFALL  ###########################################################
 $rainav_curr = $rainav[$dmonth - 1];
 $rainall = $rainallM = $rains = array();
@@ -206,6 +216,8 @@ for ($i = $rainallCnt - 1; $i >= $endday - 50; $i--) {
 	}
 }
 
+$yrecwetlength = $yrecwetlength ?? 0;
+$yrecdrylength = $yrecdrylength ?? 0;
 $yrecwetlengthdate = ($yrecwetlength < 1) ? 'n/a' : date('jS M', daytotime($yrecwetlengths_beg)) . ' - ' . today(null, true, true, true, daytotime($yrecwetlengths_beg + $yrecwetlength - 1));
 $yrecdrylengthdate = ($yrecdrylength < 1) ? 'n/a' : date('jS M', daytotime($yrecdrylengths_beg)) . ' - ' . today(null, true, true, true, daytotime($yrecdrylengths_beg + $yrecdrylength - 1));
 
@@ -266,7 +278,7 @@ $yestrn = $ystdrain = $rain2[$yr_yest][$dz_yest];
 
 $rndays_week = 0;
 for ($d = 1; $d <= 7; $d++) {
-	$rainweekVals[$d] = $rain365a[date('z', mkday($dday - $d)) + 1];
+	$rainweekVals[$d] = nw3_rain_on_day($rain2, mkday($dday - $d + 1));
 	if ($rainweekVals[$d] >= 0.2) {
 		$rndays_week++;
 	}
@@ -278,7 +290,7 @@ $rainweekDate = today(null, null, true, null, mkday($dday - nw3_array_search($ra
 
 $rain31 = 0;
 for ($d = 1; $d <= 31; $d++) {
-	$rain31 += $rain365a[date('z', mkday($dday - $d)) + 1];
+	$rain31 += nw3_rain_on_day($rain2, mkday($dday - $d + 1));
 }
 $rain365 = nw3_array_sum($rain365a);
 $raindays_month = $raindays_year = 0;
@@ -355,12 +367,14 @@ for ($y = 2009; $y <= $dyear; $y++) {
 			}
 		}
 	}
-	$rndays_maxa[$y] = max($rndays[$y]);
-	$rndays_maxdatea[$y] = nw3_array_search($rndays_maxa[$y], $rndays[$y]);
+	if (!empty($rndays[$y])) {
+		$rndays_maxa[$y] = max($rndays[$y]);
+		$rndays_maxdatea[$y] = nw3_array_search($rndays_maxa[$y], $rndays[$y]);
+	}
 	if (isset($rndays[$dyear][$dmonth])) {
 		unset($rndays[$dyear][$dmonth]);
 	} //ignore current month
-	if (!($dmonth == 1 && $y == $dyear)) {
+	if (!($dmonth == 1 && $y == $dyear) && !empty($rndays[$y])) {
 		$rndays_mina[$y] = min($rndays[$y]);
 		$rndays_mindatea[$y] = nw3_array_search($rndays_mina[$y], $rndays[$y]);
 	}
@@ -381,10 +395,10 @@ $rndays_maxdate = today(nw3_array_search($rndays_max, $rndays_maxa), $rndays_max
 $rndays_min = min($rndays_mina);
 $rndays_mindate = today(nw3_array_search($rndays_min, $rndays_mina), $rndays_mindatea[nw3_array_search($rndays_min, $rndays_mina)], null, true);
 
-$yrndays_max = $rndays_maxa[$dyear];
-$yrndays_maxdate = today(null, $rndays_maxdatea[$dyear], null, true);
-$yrndays_min = $rndays_mina[$dyear];
-$yrndays_mindate = today(null, $rndays_mindatea[$dyear], null, true);
+$yrndays_max = $rndays_maxa[$dyear] ?? 0;
+$yrndays_maxdate = isset($rndays_maxdatea[$dyear]) ? today(null, $rndays_maxdatea[$dyear], null, true) : 'n/a';
+$yrndays_min = $rndays_mina[$dyear] ?? 'n/a';
+$yrndays_mindate = isset($rndays_mindatea[$dyear]) ? today(null, $rndays_mindatea[$dyear], null, true) : 'n/a';
 
 $rndays_max_curr = max($rndays2[$dmonth]);
 $rndays_max_currdate = today(nw3_array_search($rndays_max_curr, $rndays2[$dmonth]), null, null, true);
@@ -730,7 +744,8 @@ function getDetailedData($varNum, $dataType = 'A', $debug = false) {
 
 		$tdatall = $tdatallM = $tdatcurrMon = array();
 		for ($y = $temp_styr; $y <= $dyear; $y++) { //Collect data
-			$tdat1[$y] = $GLOBALS['DAT' . $dataType][$x][$y];
+			// A new year's manual (sun/wet) file has no rows until its first day is logged.
+			$tdat1[$y] = $GLOBALS['DAT' . $dataType][$x][$y] ?? array();
 			$tdat2[$y] = MDtoZ($tdat1[$y]);
 			$tdat3[$y] = MDtoMsummary($tdat1[$y]);
 			$tdatall = array_merge($tdatall, $tdat2[$y] ?? []);
@@ -807,7 +822,7 @@ function getDetailedData($varNum, $dataType = 'A', $debug = false) {
 			}
 			$tdat[$key][2]['manom'] = $tdat[$key][2]['m'] - $tdat_mtdanom;
 			for ($d = 0; $d <= $dz; $d++) {
-				$tdat_ytdanom += $lta[$x][date('z', mkday($dday - $d + 1))] / $dz;
+				$tdat_ytdanom += $lta[$x][date('z', mkday($dday - $d + 1))] / ($dz + 1); // $dz is 0 on 1 Jan
 			}
 			$tdat[$key][2]['yanom'] = $tdat[$key][2]['y'] - $tdat_ytdanom;
 		}

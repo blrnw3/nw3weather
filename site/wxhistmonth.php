@@ -35,7 +35,12 @@ $toofar = false; $num_adv = 0;
 $sproc1 = Date::mkdate($mproc, 1, $yproc);
 $dim = (int)date('t', $sproc1);
 $sproc = Date::mkdate($mproc, $dim, $yproc);
-if ($mproc == (int)Date::$dmonth && $yproc == (int)Date::$dyear) { $sproc = time() - 86400; $dim = (int)Date::$day_yest; $num_adv = 31 - $dim; }
+if ($mproc == (int)Date::$dmonth && $yproc == (int)Date::$dyear) {
+	// Completed days so far this month: 0 on the 1st (day_yest is then in the previous month).
+	$dim = (int)Date::$dday - 1;
+	$sproc = ($dim > 0) ? time() - 86400 : $sproc1;
+	$num_adv = 31 - $dim;
+}
 if ($sproc < Date::mkdate(2, 1, 2009) || $sproc > Date::mkdate((int)Date::$dmonth + 1, 1, (int)Date::$dyear) || $mproc > 12 || $mproc < 1) {
 	$toofar = true; $mproc = (int)Date::$dmonth; $yproc = (int)Date::$dyear; $sproc = $sproc1 = time() - 86400; $dim = (int)Date::$day_yest;
 }
@@ -50,7 +55,7 @@ $dattLines = is_file($dattFile) ? file($dattFile) : [];
 $datmLines = is_file($datmFile) ? file($datmFile) : [];
 $sunLines = is_file(ROOT . 'maxsun.csv') ? file(ROOT . 'maxsun.csv') : [];
 
-$haveData = (count($datLines) > 0 && !$toofar && $sproc1 < Date::mkdate((int)Date::$dmonth, (int)Date::$dday + 1, (int)Date::$dyear) && $sproc > Date::mkdate(2, 0, 2009));
+$haveData = (count($datLines) > 0 && $dim > 0 && !$toofar && $sproc1 < Date::mkdate((int)Date::$dmonth, (int)Date::$dday + 1, (int)Date::$dyear) && $sproc > Date::mkdate(2, 0, 2009));
 
 // ---- Build per-variable arrays for the month ----
 $mdat = []; $mdatt = []; $mdatm = []; $mdatx = [[], [], []];
@@ -121,7 +126,7 @@ if ($haveData) {
 		$manom[2][2] = ' (' . Wx::conv(($msdat[0][2] + $msdat[1][2]) / 2 - $tmeanN, Wx::AbsTemp, false, true) . ')';
 	}
 	if ($windN !== null && nw3_is_numeric($msdat[9][2])) { $manom[9][2] = ' (' . Wx::conv($msdat[9][2] - $windN, Wx::Wind, false, true) . ')'; }
-	if ($rainN !== null && $rainN > 0) { $manom[13][2] = ' ' . Util::percent($msdat[13][2], $rainN); }
+	if ($rainN !== null && $rainN > 0 && nw3_is_numeric($msdat[13][2])) { $manom[13][2] = ' ' . Util::percent($msdat[13][2], $rainN); }
 
 	if (nw3_is_numeric($msdat[12][2])) { $msdat[12][2] = nw3_round($msdat[12][2]); }
 	for ($i = 0; $i < 3; $i++) {
@@ -146,7 +151,7 @@ foreach ([2, 5, 8, 9, 12, 13, 19, 35] as $ni) { if (isset($msdatt[$ni])) { $msda
 <h1>Monthly Report for <?php echo $toofar ? 'Invalid Month!' : date('F Y', $sproc); ?></h1>
 <?php
 if ($toofar) { echo '<p><b>Reports are available from February 2009, and up to the current month from day 2.</b></p>'; }
-if ($num_adv > 0) { echo '<p>Based on the first ' . $dim . ' days available.</p>'; }
+if ($num_adv > 0 && $dim > 0) { echo '<p>Based on the first ' . $dim . ' days available.</p>'; }
 
 // Navigation
 $prevs = $sproc - 86400 * $dim; $nexts = $sproc + 86400 * (2 + $num_adv);
