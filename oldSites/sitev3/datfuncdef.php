@@ -173,6 +173,7 @@ function MDtoMsummary($arr, $sum = false, $type = 2) {
 	//WARNING: DO NOT MODIFY!!!!! Direct casting to int results in very weird bug (3 -> 2)
 	$type = nw3_round($type);
 	$type = (int)$type;
+	$summary = array();
 	for($mon = 1; $mon <= count($arr); $mon++) {
 		$div = (!$sum) ? count($arr[$mon]) : 1;
 

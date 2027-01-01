@@ -65,9 +65,14 @@ class CacheSerialiser {
 						'',
 						' \n'
 					);
-					for($j = 0; $j < $cntRawa; $j++) {
-						$data[$j][$year][$dmonth][$dday] = ($csv == 'dat') ? $list[$j] : $listt[$j];
-						$dataNew[$header[$j]][$year][$dmonth][$dday] = ($csv == 'dat') ? $list[$j] : $listt[$j];
+					// Column count comes from today's lists, not the last CSV row read: a new
+					// year's file has only its header until the first day is logged.
+					$todayList = ($csv == 'dat') ? $list : $listt;
+					for($j = 0; $j < count($todayList); $j++) {
+						$data[$j][$year][$dmonth][$dday] = $todayList[$j];
+						if(isset($header[$j])) {
+							$dataNew[$header[$j]][$year][$dmonth][$dday] = $todayList[$j];
+						}
 					}
 				}
 			}

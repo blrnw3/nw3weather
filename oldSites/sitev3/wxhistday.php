@@ -131,7 +131,7 @@ for($d = 0; $d < $dproc; $d++) {
 	$mdat = explode(',', $dfdat[date('z',$sproc)+1-$d] ?? ''); for($v = 0; $v < count($data_description); $v++) { $mcdat[$v] += nw3_to_number(isset($mdat[$v]) ? $mdat[$v] : null)/$dproc; }
 	$mdatm = explode(',', $dfdatm[date('z',$sproc)+1-$d] ?? ''); for($v = 0; $v < 2; $v++) { $mcdatm[$v] += nw3_to_number($mdatm[$v] ?? null); } $mcdatm[7] += intval(isset($mdatm[11]) ? $mdatm[11] : null);
 	$mtanom = explode(',', $dtfanom[date('z',$sproc)+1-$d]); $mctanom[3] = nw3_to_number($mtanom[1]) - nw3_to_number($mtanom[0]); for($v = 0; $v < 3; $v++) { $mctanom[$v] += nw3_to_number($mtanom[$v] ?? null)/$dproc; }
-	$mcsanom += $dsun[date('z',$sproc)+1-$d] / ($maxsun[$mproc-1]/$sunav[$mproc-1]); $maxsuntd += $dsun[date('z',$sproc)+1-$d];
+	$mcsanom += ($dsun[date('z',$sproc)+1-$d] ?? 0) / ($maxsun[$mproc-1]/$sunav[$mproc-1]); $maxsuntd += $dsun[date('z',$sproc)+1-$d] ?? 0;
 }
 $mcdat[13] *= $dproc;
 
